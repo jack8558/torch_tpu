@@ -17,7 +17,7 @@
 #ifndef TORCH_TPU_CSRC_COMMON_VERSION_H_
 #define TORCH_TPU_CSRC_COMMON_VERSION_H_
 
-#include <compare>
+#include <compare>  // IWYU pragma: keep
 #include <cstdint>
 #include <limits>
 #include <string_view>
@@ -27,42 +27,85 @@
 
 namespace torch_tpu {
 
-// A release version of the form `<major>.<minor>.<patch>[.dev<build>]`, e.g.
-// `2.3.15` or `0.0.47.dev20260824`.
+// A PEP 440 version, e.g. `2.3.15`, `0.0.50.1`, `0.0.48rc1`, or
+// `0.0.47.dev20260824`.
 //
-// Versions are ordered component-by-component. A stable release ranks above
-// all pre-release (dev) builds of the same `<major>.<minor>.<patch>`. For
-// example:
-//   Version(0, 0, 46) < Version(0, 0, 47, 20260824)
-//                     < Version(0, 0, 47, 20260825)
+// Versions are ordered per PEP 440: epoch, release components (padded with
+// trailing zeros), pre-release (`a` < `b` < `rc`), post-release (`post`), and
+// dev-release (`dev`). Local version labels (`+<local>`, e.g. `+nightly`) are
+// validated by `Parse` and ignored for comparison. For example:
+//   Version(0, 0, 46) < Version(0, 0, 47, Version::Dev(20260824))
+//                     < Version(0, 0, 47, Version::Dev(20260825))
+//                     < *Version::Parse("0.0.47a1")
+//                     < *Version::Parse("0.0.47rc1")
 //                     < Version(0, 0, 47)
+//                     < *Version::Parse("0.0.47.post1")
+//                     < Version(0, 0, 47, 1, Version::Dev(20260824))
+//                     < Version(0, 0, 47, 1)
 class Version {
  public:
-  // The `dev` value of a stable release.
-  static constexpr int64_t kStable = std::numeric_limits<int64_t>::max();
+  // Tag type distinguishing a `.dev<build>` pre-release build number from an
+  // integer `subpatch` release component in `Version` constructors.
+  struct Dev {
+    explicit constexpr Dev(int64_t build) : value(build) {}
+    int64_t value;
+  };
 
   // Returns a version that is greater than or equal to every other version.
   [[nodiscard]] static constexpr Version Max() {
-    constexpr int kMax = std::numeric_limits<int>::max();
-    return Version(kMax, kMax, kMax, kStable);
+    constexpr int kMaxInt = std::numeric_limits<int>::max();
+    constexpr int64_t kMaxInt64 = std::numeric_limits<int64_t>::max();
+    Version v(0, 0, 0);
+    v.epoch_ = kMaxInt;
+    v.major_ = kMaxInt;
+    v.minor_ = kMaxInt;
+    v.patch_ = kMaxInt;
+    v.subpatch_ = kMaxInt;
+    v.has_extra_nonzero_release_ = true;
+    v.pre_stage_ = PreStage::kFinal;
+    v.pre_num_ = kMaxInt64;
+    v.has_post_ = true;
+    v.post_ = kMaxInt64;
+    v.has_no_dev_ = true;
+    v.dev_ = kMaxInt64;
+    return v;
   }
 
-  // Parses a version string of the form
-  // `<major>[.<minor>[.<patch>]][.dev<build>][<suffix>]`, e.g. "2.3",
-  // "2.3.15", or "0.0.47.dev20260824+nightly". Missing `<minor>` or `<patch>`
-  // components default to 0. `<suffix>` (e.g. "+nightly" or "rc1") must not
-  // start with a digit or '.', and is ignored. Returns an error if `version`
-  // doesn't match this form or a component overflows.
+  // Parses a PEP 440 version string
+  // (`[v][<epoch>!]<release>[<pre>][<post>][<dev>][+<local>]`), e.g. "2.3",
+  // "2.3.15", "0.0.50.1", "0.0.48rc1", or "0.0.47.dev20260824+nightly".
+  // Missing release components default to 0, and local version labels
+  // (`+<local>`) are ignored after validation. Returns an error if `version` is
+  // not a valid PEP 440 version string or a numeric component overflows.
   static absl::StatusOr<Version> Parse(std::string_view version);
 
-  // `dev` is the build number of a pre-release; omit it for a stable release.
+  // Constructs a stable release `<major>.<minor>.<patch>[.<subpatch>]`.
   // All components must be non-negative: a negative component is a compile
   // error in a constant expression (e.g. a `constexpr Version`) and crashes
   // otherwise.
-  constexpr Version(int major, int minor, int patch, int64_t dev = kStable)
-      : major_(major), minor_(minor), patch_(patch), dev_(dev) {
-    if (major < 0 || minor < 0 || patch < 0 || dev < 0) {
-      DieOnNegativeComponent(major, minor, patch, dev);
+  constexpr Version(int major, int minor, int patch, int subpatch = 0)
+      : major_(major), minor_(minor), patch_(patch), subpatch_(subpatch) {
+    if (major < 0 || minor < 0 || patch < 0 || subpatch < 0) {
+      DieOnNegativeComponent(major, minor, patch, subpatch, /*dev=*/0);
+    }
+  }
+
+  // Constructs a dev pre-release `<major>.<minor>.<patch>.dev<build>`.
+  constexpr Version(int major, int minor, int patch, Dev dev)
+      : Version(major, minor, patch, /*subpatch=*/0, dev) {}
+
+  // Constructs a dev pre-release
+  // `<major>.<minor>.<patch>.<subpatch>.dev<build>`.
+  constexpr Version(int major, int minor, int patch, int subpatch, Dev dev)
+      : major_(major),
+        minor_(minor),
+        patch_(patch),
+        subpatch_(subpatch),
+        pre_stage_(PreStage::kPureDev),
+        has_no_dev_(false),
+        dev_(dev.value) {
+    if (major < 0 || minor < 0 || patch < 0 || subpatch < 0 || dev.value < 0) {
+      DieOnNegativeComponent(major, minor, patch, subpatch, dev.value);
     }
   }
 
@@ -70,23 +113,68 @@ class Version {
 
   template <typename Sink>
   friend void AbslStringify(Sink& sink, const Version& version) {
+    if (version.epoch_ > 0) {
+      absl::Format(&sink, "%d!", version.epoch_);
+    }
     absl::Format(&sink, "%d.%d.%d", version.major_, version.minor_,
                  version.patch_);
-    if (version.dev_ != kStable) {
+    if (version.subpatch_ > 0) {
+      absl::Format(&sink, ".%d", version.subpatch_);
+    }
+    switch (version.pre_stage_) {
+      case PreStage::kAlpha:
+        absl::Format(&sink, "a%d", version.pre_num_);
+        break;
+      case PreStage::kBeta:
+        absl::Format(&sink, "b%d", version.pre_num_);
+        break;
+      case PreStage::kRc:
+        absl::Format(&sink, "rc%d", version.pre_num_);
+        break;
+      case PreStage::kPureDev:
+      case PreStage::kFinal:
+        break;
+    }
+    if (version.has_post_) {
+      absl::Format(&sink, ".post%d", version.post_);
+    }
+    if (!version.has_no_dev_) {
       absl::Format(&sink, ".dev%d", version.dev_);
     }
   }
 
  private:
+  // Ordered to match PEP 440's comparison key: pure `.devN` (no pre- or
+  // post-release) sorts before alpha (`kPureDev`), and final/post-releases
+  // (no pre-release) sort after rc (`kFinal`).
+  enum class PreStage : uint8_t {
+    kPureDev = 0,
+    kAlpha = 1,
+    kBeta = 2,
+    kRc = 3,
+    kFinal = 4,
+  };
+
   // Crashes. Deliberately not `constexpr`, so that reaching it during constant
   // evaluation is a compile error.
   [[noreturn]] static void DieOnNegativeComponent(int major, int minor,
-                                                  int patch, int64_t dev);
+                                                  int patch, int subpatch,
+                                                  int64_t dev);
 
   // The declaration order determines the ordering of `operator<=>`.
+  int epoch_ = 0;
   int major_ = 0;
   int minor_ = 0;
   int patch_ = 0;
+  int subpatch_ = 0;
+  // True if a 5th or later release component is non-zero, so e.g. `1.2.3.4.1`
+  // ranks above `1.2.3.4` and below `1.2.3.5` while `1.2.3.4.0 == 1.2.3.4`.
+  bool has_extra_nonzero_release_ = false;
+  PreStage pre_stage_ = PreStage::kFinal;
+  int64_t pre_num_ = 0;
+  bool has_post_ = false;
+  int64_t post_ = 0;
+  bool has_no_dev_ = true;
   // `int64_t` because timestamp-based dev builds use 12 digits (YYYYMMDDHHMM),
   // which overflow `int`.
   int64_t dev_ = 0;
