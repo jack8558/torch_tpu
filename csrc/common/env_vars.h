@@ -168,8 +168,8 @@ inline constexpr char kTorchTpuInternalStorageAwarePlaceholdersEnvVar[] =
 // detect that they have a TorchTPU ancestor process.
 inline constexpr char kTorchTpuInternalTopmostPidEnvVar[] =
     "TORCH_TPU_INTERNAL_TOPMOST_PID";
-// If set to `"1"` or `"true"`, unbounded kernels are loaded instead of static
-// ones if a compatible one exists.
+// Defaults to true: compatible unbounded dynamic kernels are loaded instead of
+// compiling static ones. Set to `"0"` or `"false"` to disable.
 inline constexpr char kTorchTpuInternalUseUnboundedDynamicKernelsEnvVar[] =
     "TORCH_TPU_INTERNAL_USE_UNBOUNDED_DYNAMIC_KERNELS";
 // TorchTPU-internal XLA compiler option overrides, in the format of

@@ -607,7 +607,7 @@ class CompilationCache {
   // If true, a cache miss whose input shapes are accepted by a kernel in the
   // `UnboundedDynamicKernelRegistry` loads that kernel instead of compiling
   // the traced computation. Initialized from
-  // TORCH_TPU_INTERNAL_USE_UNBOUNDED_DYNAMIC_KERNELS; false by default.
+  // TORCH_TPU_INTERNAL_USE_UNBOUNDED_DYNAMIC_KERNELS; true by default.
   bool auto_load_unbounded_dynamic_kernels_ ABSL_GUARDED_BY(cache_mutex_);
 
   // The current initialization options.
