@@ -123,6 +123,16 @@ struct TpuSpec {
     std::string_view pci_devices_dir = "/sys/bus/pci/devices",
     std::string_view vfio_dir = "/dev/vfio");
 
+// Like GetTpuDeviceCount(), but if `TPU_VISIBLE_DEVICES` is a comma-separated
+// list of device indices, caps the count at the number of listed devices, in
+// the same way as `CUDA_VISIBLE_DEVICES` does for GPUs.
+//
+// Intentionally reads `TPU_VISIBLE_DEVICES` on every call, since the
+// environment variable may change until the TPU runtime is initialized.
+[[nodiscard]] int64_t GetVisibleTpuDeviceCount(
+    std::string_view pci_devices_dir = "/sys/bus/pci/devices",
+    std::string_view vfio_dir = "/dev/vfio");
+
 // Returns the comma-separated topology string (e.g. "2,2,1") for the
 // VFIO-exposed TPU devices, or std::nullopt if no VFIO-exposed TPU device is
 // found. Returns an InvalidArgumentError if a TPU is found but no topology is

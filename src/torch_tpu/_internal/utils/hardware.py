@@ -130,13 +130,32 @@ def get_tpu_device_count() -> int:
   bounds restrict them.
 
   Deprecated: code outside TorchTPU should call
-  `torch.accelerator.device_count()` instead, which returns this count until the
-  TPU runtime is initialized, and the runtime's device count afterwards.
+  `torch.accelerator.device_count()` instead, which returns this count capped by
+  `TPU_VISIBLE_DEVICES`, both before and after the TPU runtime is initialized,
+  except in distributed workers once initialized.
 
   Returns:
     The integer number of TPU devices detected.
   """
   return _hardware_backend.get_tpu_device_count()
+
+
+def get_visible_tpu_device_count() -> int:
+  """Returns how many TPU devices are visible to this process, per PCI devices.
+
+  Like `get_tpu_device_count()`, but capped at the number of listed devices by
+  `TPU_VISIBLE_DEVICES`, similar to how `CUDA_VISIBLE_DEVICES` caps GPU count.
+
+  Each index selects one device of the TPU runtime, i.e. one VFIO-exposed TPU
+  PCI device. On chips with multiple devices, e.g. TPU v7 with 2 TensorCores,
+  that is one TensorCore rather than the whole chip.
+
+  Does not initialize the PJRT runtime.
+
+  Returns:
+    The integer number of TPU devices visible to this process.
+  """
+  return _hardware_backend.get_visible_tpu_device_count()
 
 
 @annotations.deprecated(

@@ -16,9 +16,9 @@
 
 #include "csrc/pjrt/pjrt_state.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
@@ -41,6 +41,7 @@
 #include "csrc/common/env_vars.h"
 #include "csrc/common/environment.h"
 #include "csrc/common/error_utils.h"
+#include "csrc/common/tpu_hardware.h"
 #include "csrc/common/utils.h"
 #include "csrc/distributed/slicebuilder/discovery.h"
 #include "csrc/pjrt/pjrt_client.h"
@@ -229,19 +230,30 @@ absl::Status PjrtBackend::InitializeInternal() {
 
   PjRtDeviceType device_type = PjRtDeviceType::kUnknown;
   std::string plugin_name;
+  int64_t visible_device_count = 0;
   if (options_.device_type == "tpu") {
     device_type = PjRtDeviceType::kTpu;
     plugin_name = kTpuPjrtName;
 
+    ApplyTpuVisibleDevices();
     // When WORLD_SIZE is not set (or is 1), TorchTPU defaults to single-device
     // mode.
     const auto& world_size_or =
         GetRequiredIntegerEnvOnce<int, kWorldSizeEnvVar>();
     const bool single_device = !world_size_or.ok() || *world_size_or == 1;
     if (single_device) {
+      // Count the visible devices the way `torch.tpu.device_count()` does
+      // before initialization, so that the count doesn't change once the
+      // runtime is initialized. Count them before restricting the runtime to
+      // the device this process uses, e.g. by rewriting `TPU_VISIBLE_DEVICES`.
+      visible_device_count = GetVisibleTpuDeviceCount();
       TT_RETURN_IF_ERROR(InitializeSingleDeviceEnvironment()).SetPrepend()
           << "failed to initialize single-device environment: ";
     } else {
+      // Each worker uses only the device that TorchTPU selects for its local
+      // rank, and PyTorch's distributed code picks a worker's device index as
+      // e.g. `rank % device_count()`, so count only the addressable devices,
+      // like launchers that set `CUDA_VISIBLE_DEVICES` to one GPU per rank.
       TT_ASSIGN_OR_RETURN(auto config, GetDistributedWorkerConfiguration());
       TT_RETURN_IF_ERROR(InitializeDistributedEnvironment(config)).SetPrepend()
           << "failed to initialize distributed environment: ";
@@ -314,6 +326,11 @@ absl::Status PjrtBackend::InitializeInternal() {
   device_ = addressable_devices[0];
   device_type_ = device_type;
   global_device_count_ = world_size;
+  // In distributed mode, or if the PCI scan misses devices that the runtime
+  // finds, e.g. at explicitly configured device paths, count the addressable
+  // devices.
+  visible_device_count_ = static_cast<int>(std::max<int64_t>(
+      visible_device_count, static_cast<int64_t>(addressable_devices.size())));
   global_device_id_ = device_->global_device_id().value();
   return absl::OkStatus();
 }
@@ -370,6 +387,16 @@ absl::StatusOr<int> PjrtBackend::GetGlobalDeviceCount() {
     return TT_ERROR(error::kInternal) << "PjRt is not initialized";
   }
   return global_device_count_;
+}
+
+absl::StatusOr<int> PjrtBackend::GetVisibleDeviceCount() {
+  TT_RETURN_IF_ERROR(EnsureInitialized());
+  absl::ReaderMutexLock lock(mutex_);
+  TT_RET_CHECK(  // ERROR_COV_INFEASIBLE=Only reachable if Shutdown() races
+                 // with a successful EnsureInitialized().
+      client_ != nullptr, error::kInternal)
+      << "PjRt client is not initialized";
+  return visible_device_count_;
 }
 
 absl::StatusOr<int> PjrtBackend::GetGlobalDeviceId() {
@@ -439,6 +466,7 @@ void PjrtBackend::Shutdown() {
   device_ = nullptr;
   device_type_ = PjRtDeviceType::kUnknown;
   global_device_count_ = 0;
+  visible_device_count_ = 0;
   init_attempted_ = false;
   init_status_ = absl::OkStatus();
   ABSL_VLOG(1) << "PjRt shut down.";
