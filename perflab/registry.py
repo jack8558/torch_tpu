@@ -33,16 +33,17 @@ Every benchmark must also declare how it runs in presubmit scope
 decision. The run scope itself is still chosen per invocation.
 """
 
+from collections.abc import Callable, Mapping
 import dataclasses
 import enum
-from typing import Any, Callable, Dict, Mapping, Tuple
+from typing import Any
 
 from perflab import compile as compile_lib
 from perflab import step_lib
 from perflab import target as target_lib
 
 # factory returns variable number of outputs (e.g., model, input_args, ...)
-Factory = Callable[..., Tuple[Any, ...]]
+Factory = Callable[..., tuple[Any, ...]]
 
 
 class PresubmitPolicy(enum.Enum):
@@ -112,7 +113,7 @@ class BenchmarkSpec:
       )
 
 
-REGISTRY: Dict[str, BenchmarkSpec] = {}
+REGISTRY: dict[str, BenchmarkSpec] = {}
 
 
 def add_benchmark(

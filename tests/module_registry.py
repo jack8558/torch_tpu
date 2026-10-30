@@ -49,7 +49,8 @@ import pathlib
 import sys
 import tempfile
 import types
-from typing import Any, Iterator, overload
+from typing import Any, overload
+from collections.abc import Iterator
 import uuid
 
 from absl import flags
