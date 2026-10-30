@@ -14,12 +14,13 @@
 
 """Utilities for measuring a torch step function."""
 
+from collections.abc import Iterator
+from collections.abc import Mapping
 import contextlib
 import dataclasses
 import gc
 import random
 import time
-from typing import Iterator
 import urllib.parse
 
 from absl import flags
@@ -148,7 +149,7 @@ class XprofContext:
       *,
       host_trace_level: int,
       enable_python_tracer: bool,
-      kwargs: dict[str, str],
+      kwargs: Mapping[str, str],
   ):
     """Creates and starts a new XprofSession."""
     session = xprof_adapter.XprofSession()

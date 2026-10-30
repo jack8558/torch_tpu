@@ -33,16 +33,18 @@ Every benchmark must also declare how it runs in presubmit scope
 decision. The run scope itself is still chosen per invocation.
 """
 
+from collections.abc import Callable, Mapping
+from collections.abc import Set
 import dataclasses
 import enum
-from typing import Any, Callable, Dict, Mapping, Tuple
+from typing import Any
 
 from perflab import compile as compile_lib
 from perflab import step_lib
 from perflab import target as target_lib
 
 # factory returns variable number of outputs (e.g., model, input_args, ...)
-Factory = Callable[..., Tuple[Any, ...]]
+Factory = Callable[..., tuple[Any, ...]]
 
 
 class PresubmitPolicy(enum.Enum):
@@ -112,7 +114,7 @@ class BenchmarkSpec:
       )
 
 
-REGISTRY: Dict[str, BenchmarkSpec] = {}
+REGISTRY: dict[str, BenchmarkSpec] = {}
 
 
 def add_benchmark(
@@ -122,7 +124,7 @@ def add_benchmark(
     dtype: target_lib.DType = target_lib.DType.BF16,
     compile_config: compile_lib.CompileConfig | None = None,
     name: str | None = None,
-    skipped_run_modes: frozenset[str] | set[str] | None = None,
+    skipped_run_modes: Set[str] | None = None,
     *,
     presubmit: PresubmitPolicy,
     presubmit_reason: str | None = None,
@@ -175,7 +177,7 @@ def register_benchmark(
     stepper_kwargs: Mapping[str, Any] | None = None,
     dtype: target_lib.DType = target_lib.DType.BF16,
     compile_config: compile_lib.CompileConfig | None = None,
-    skipped_run_modes: frozenset[str] | set[str] | None = None,
+    skipped_run_modes: Set[str] | None = None,
     *,
     presubmit: PresubmitPolicy,
     presubmit_reason: str | None = None,

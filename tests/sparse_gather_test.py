@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Sequence
 import math
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -40,7 +41,7 @@ def round_up(x: int, y: int) -> int:
   return math.ceil(x / y) * y
 
 
-def build_csr(rows: list[list[int]]) -> tuple[torch.Tensor, torch.Tensor]:
+def build_csr(rows: Sequence[list[int]]) -> tuple[torch.Tensor, torch.Tensor]:
   """Builds CSR row_pointers and indices from a list of lists (COO format)."""
   row_ptrs_list = []
   indices_list = []

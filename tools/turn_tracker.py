@@ -75,11 +75,13 @@ Contract:
       run to fail.
 """
 
+from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set
 import json
 import os
 from pathlib import Path
 import sys
-from typing import Any, Callable, Final, Mapping, NamedTuple, Sequence
+from typing import Any, Final, NamedTuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -130,7 +132,7 @@ def _logins(users: Sequence[Mapping[str, Any] | None]) -> frozenset[str]:
 def determine_label_changes(
     event_name: str,
     payload: Mapping[str, Any],
-    reviewers: frozenset[str] = frozenset(),
+    reviewers: Set[str] = frozenset(),
 ) -> LabelChanges:
   """Determines labels to add and remove based on the event.
 

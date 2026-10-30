@@ -15,7 +15,9 @@
 """TorchDeviceOps: the torch implementation of the DeviceOps protocol."""
 
 import collections
-from typing import Any, Callable
+from collections.abc import Callable
+from collections.abc import Sequence
+from typing import Any
 
 import torch
 from torch_tpu._internal.benchmarks import xprof_adapter
@@ -26,7 +28,7 @@ _MB = 2**20
 _NS_PER_SECOND = 1e9
 
 
-def _merge_intervals(intervals: list[tuple[int, int]]) -> int:
+def _merge_intervals(intervals: Sequence[tuple[int, int]]) -> int:
   """Returns the total duration of the union of (start, end) intervals."""
   if not intervals:
     return 0

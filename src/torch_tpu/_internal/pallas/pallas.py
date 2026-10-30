@@ -19,6 +19,8 @@ of these APIs requires that your environment also has JAX/Pallas installed.
 """
 
 import collections.abc
+from collections.abc import Callable, Sequence
+from collections.abc import Mapping, Set
 import enum
 import functools
 import hashlib
@@ -28,7 +30,7 @@ import math
 import pathlib
 import types
 import typing
-from typing import Any, Callable, Sequence, Union, overload
+from typing import Any, Union, overload
 from absl import logging
 import frozendict
 import numpy as np
@@ -290,8 +292,8 @@ def _normalize_output_partition_specs(
 def _get_kernel_invocation_key(
     trace_key: str,
     input_args: Sequence[torch.Tensor | Any],
-    input_kwargs: dict[str, Any],
-    static_argnums: tuple[int, ...] = (),
+    input_kwargs: Mapping[str, Any],
+    static_argnums: Sequence[int] = (),
 ) -> str:
   """Construct a unique ID for the kernel invocation.
 
@@ -469,7 +471,7 @@ def _is_valid_argument_type(annotation: Any) -> bool:
   return False
 
 
-def _get_bound_names(fn: Any) -> set[str]:
+def _get_bound_names(fn: Any) -> Set[str]:
   """Returns the set of parameter names bound by functools.partial."""
   bound_names = set()
   cur = fn
@@ -588,7 +590,7 @@ def _is_tensor_annotation(annotation: Any) -> bool:
   return False
 
 
-def _infer_static_argnums(signature: inspect.Signature) -> tuple[int, ...]:
+def _infer_static_argnums(signature: inspect.Signature) -> Sequence[int]:
   """Infers the static_argnums for a JAX function.
 
   All non-tensor arguments are considered static.
@@ -609,7 +611,7 @@ def _infer_static_argnums(signature: inspect.Signature) -> tuple[int, ...]:
   return tuple(static_argnums)
 
 
-def _infer_static_argnames(signature: inspect.Signature) -> tuple[str, ...]:
+def _infer_static_argnames(signature: inspect.Signature) -> Sequence[str]:
   """Infers the static_argnames for keyword-only parameters of a JAX function."""
   static_argnames = []
   for name, param in signature.parameters.items():
@@ -897,7 +899,7 @@ def _get_torch_signature(
 def _generate_torch_schema(
     torch_signature: inspect.Signature,
     ret_schema_str: str,
-    mutates_args: tuple[str, ...] = (),
+    mutates_args: Sequence[str] = (),
 ) -> str:
   """Generates an explicit PyTorch custom_op schema string."""
 
@@ -1098,7 +1100,7 @@ class JaxCallable:
       )
 
   def _normalize_invocation_args(
-      self, args: Sequence[Any], kwargs: dict[str, Any]
+      self, args: Sequence[Any], kwargs: Mapping[str, Any]
   ) -> tuple[list[Any], dict[str, Any]]:
     """Binds arguments to signature and normalizes static arguments."""
     try:
@@ -1402,14 +1404,14 @@ def _validate_pallas_mesh_size(
 def custom_jax_kernel(
     jax_fn: None = None,
     name: str | None = None,
-    static_argnums: tuple[int, ...] = (),
-    donate_argnums: list[int] | None = None,
-    input_output_aliases: dict[int, int] | None = None,
+    static_argnums: Sequence[int] = (),
+    donate_argnums: Sequence[int] | None = None,
+    input_output_aliases: Mapping[int, int] | None = None,
     mesh: jax.sharding.Mesh | None = None,
     input_partition_specs: tuple[tuple[str, ...], ...] | None = None,
     output_partition_specs: tuple[tuple[str, ...], ...] | None = None,
     *,
-    static_argnames: tuple[str, ...] = (),
+    static_argnames: Sequence[str] = (),
     warn_deprecated: bool = True,
 ) -> Callable[[Callable[..., Any]], JaxCallable]:
   ...  # Overload stub
@@ -1419,14 +1421,14 @@ def custom_jax_kernel(
 def custom_jax_kernel(
     jax_fn: Callable[..., Any],
     name: str | None = None,
-    static_argnums: tuple[int, ...] = (),
-    donate_argnums: list[int] | None = None,
-    input_output_aliases: dict[int, int] | None = None,
+    static_argnums: Sequence[int] = (),
+    donate_argnums: Sequence[int] | None = None,
+    input_output_aliases: Mapping[int, int] | None = None,
     mesh: jax.sharding.Mesh | None = None,
     input_partition_specs: tuple[tuple[str, ...], ...] | None = None,
     output_partition_specs: tuple[tuple[str, ...], ...] | None = None,
     *,
-    static_argnames: tuple[str, ...] = (),
+    static_argnames: Sequence[str] = (),
     warn_deprecated: bool = True,
 ) -> JaxCallable:
   ...  # Overload stub

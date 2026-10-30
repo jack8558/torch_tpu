@@ -21,9 +21,10 @@ and runtime.
 import abc
 import atexit
 from collections.abc import Mapping
+from collections.abc import Sequence
 import dataclasses
 import sys
-from typing import Any, Final, List
+from typing import Any, Final
 import torch
 from torch._dynamo.device_interface import DeviceInterface
 from torch_tpu._internal import env
@@ -921,7 +922,7 @@ class _DeviceModule(abc.ABC, metaclass=_DeviceModuleMeta):
       "get_amp_supported_dtype() is experimental and may change or be removed "
       "without notice."
   )
-  def get_amp_supported_dtype(cls) -> List[torch.dtype]:  # Needed for AMP.
+  def get_amp_supported_dtype(cls) -> list[torch.dtype]:  # Needed for AMP.
     """Returns the list of supported dtypes for Automatic Mixed Precision (AMP).
 
     .. warning::
@@ -1251,9 +1252,9 @@ class TpuDeviceModule(_DeviceModule):
   )
   def topology_aware_mesh(
       cls,
-      mesh_shape: tuple[int, ...],
+      mesh_shape: Sequence[int],
       *,
-      dcn_mesh_shape: tuple[int, ...] | None = None,
+      dcn_mesh_shape: Sequence[int] | None = None,
       allow_split_physical_axes: bool = False,
       contiguous_submeshes: bool = False,
   ) -> torch.Tensor:

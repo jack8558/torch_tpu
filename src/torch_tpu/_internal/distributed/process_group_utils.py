@@ -17,6 +17,7 @@
 import bisect
 import collections
 import collections.abc
+from collections.abc import Mapping
 import functools
 from typing import Any
 
@@ -251,7 +252,7 @@ def _extract_process_group_id_from_node(
 
 def get_num_collectives_per_pg(
     graph_module: torch.fx.GraphModule,
-) -> dict[ProcessGroupId, int]:
+) -> Mapping[ProcessGroupId, int]:
   """Returns the number of collective operations per process group in the given graph_module.
 
   Args:
@@ -271,7 +272,7 @@ def get_num_collectives_per_pg(
 
 def get_process_groups(
     graph_module: torch.fx.GraphModule,
-) -> dict[str, dist.ProcessGroup]:
+) -> Mapping[str, dist.ProcessGroup]:
   """Returns the registered process groups `graph_module` refers to, by name.
 
   A group counts if it, or its name, is an argument of a node of the graph or of
