@@ -25465,6 +25465,253 @@ class OpTestingFrameworkTest(op_testing.OpInfoTestBase):
         atol=1.0,
     )
 
+  def test_foreach_opmath_scalar_precision(self):
+    """Tests foreach ops with floating-point scalars retain opmath precision."""
+    for dtype in [torch.bfloat16, torch.float16]:
+      t1 = [
+          torch.tensor([1.0, 2.0], dtype=dtype),
+          torch.tensor([3.0, 4.0], dtype=dtype),
+      ]
+      t2 = [
+          torch.tensor([2.0, 3.0], dtype=dtype),
+          torch.tensor([4.0, 5.0], dtype=dtype),
+      ]
+      t3 = [
+          torch.tensor([0.5, 1.5], dtype=dtype),
+          torch.tensor([2.5, 3.5], dtype=dtype),
+      ]
+      scalar = 0.1
+      scalars = [0.1, 0.2]
+
+      # _foreach_addcmul (out-of-place and in-place)
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_addcmul(
+              [t.to(device) for t in t1],
+              [t.to(device) for t in t2],
+              [t.to(device) for t in t3],
+              value=scalar,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_addcmul(
+              [t.to(device) for t in t1],
+              [t.to(device) for t in t2],
+              [t.to(device) for t in t3],
+              scalars=scalars,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_addcmul_(
+              [t.clone().to(device) for t in t1],
+              [t.to(device) for t in t2],
+              [t.to(device) for t in t3],
+              value=scalar,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_addcmul_(
+              [t.clone().to(device) for t in t1],
+              [t.to(device) for t in t2],
+              [t.to(device) for t in t3],
+              scalars=scalars,
+          )
+      )
+
+      # _foreach_addcdiv (out-of-place and in-place)
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_addcdiv(
+              [t.to(device) for t in t1],
+              [t.to(device) for t in t2],
+              [t.to(device) for t in t3],
+              value=scalar,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_addcdiv(
+              [t.to(device) for t in t1],
+              [t.to(device) for t in t2],
+              [t.to(device) for t in t3],
+              scalars=scalars,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_addcdiv_(
+              [t.clone().to(device) for t in t1],
+              [t.to(device) for t in t2],
+              [t.to(device) for t in t3],
+              value=scalar,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_addcdiv_(
+              [t.clone().to(device) for t in t1],
+              [t.to(device) for t in t2],
+              [t.to(device) for t in t3],
+              scalars=scalars,
+          )
+      )
+
+      # _foreach_mul (scalar and scalar list)
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_mul(
+              [t.to(device) for t in t1],
+              scalar=scalar,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_mul(
+              [t.to(device) for t in t1],
+              scalars=scalars,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_mul_(
+              [t.clone().to(device) for t in t1],
+              scalar=scalar,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_mul_(
+              [t.clone().to(device) for t in t1],
+              scalars=scalars,
+          )
+      )
+
+      # _foreach_div (scalar and scalar list)
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_div(
+              [t.to(device) for t in t1],
+              scalar=scalar,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_div(
+              [t.to(device) for t in t1],
+              scalars=scalars,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_div_(
+              [t.clone().to(device) for t in t1],
+              scalar=scalar,
+          )
+      )
+      self.assert_close_tpu_vs_cpu(
+          lambda device: torch._foreach_div_(
+              [t.clone().to(device) for t in t1],
+              scalars=scalars,
+          )
+      )
+
+  def test_foreach_unsigned_int_dtypes(self):
+    """Tests foreach ops with unsigned int dtypes (uint16, uint32, uint64)."""
+    for dtype in [torch.uint16, torch.uint32, torch.uint64]:
+      t1_cpu = [
+          torch.tensor([10, 20], dtype=dtype),
+          torch.tensor([30, 40], dtype=dtype),
+      ]
+      t1_i64 = [t.to(torch.int64) for t in t1_cpu]
+      scalar = 2
+      scalars = [2, 3]
+
+      # _foreach_add / _foreach_add_
+      res = torch._foreach_add([t.to("tpu") for t in t1_cpu], scalar=scalar)
+      for r, exp in zip(res, [(t + scalar).to(dtype) for t in t1_i64]):
+        utils.assert_close(r.cpu(), exp)
+
+      res = torch._foreach_add([t.to("tpu") for t in t1_cpu], scalars=scalars)
+      for r, exp in zip(
+          res, [(t + s).to(dtype) for t, s in zip(t1_i64, scalars)]
+      ):
+        utils.assert_close(r.cpu(), exp)
+
+      inplace = [t.to("tpu") for t in t1_cpu]
+      torch._foreach_add_(inplace, scalar=scalar)
+      for r, exp in zip(inplace, [(t + scalar).to(dtype) for t in t1_i64]):
+        utils.assert_close(r.cpu(), exp)
+
+      inplace = [t.to("tpu") for t in t1_cpu]
+      torch._foreach_add_(inplace, scalars=scalars)
+      for r, exp in zip(
+          inplace, [(t + s).to(dtype) for t, s in zip(t1_i64, scalars)]
+      ):
+        utils.assert_close(r.cpu(), exp)
+
+      # _foreach_sub / _foreach_sub_
+      res = torch._foreach_sub([t.to("tpu") for t in t1_cpu], scalar=scalar)
+      for r, exp in zip(res, [(t - scalar).to(dtype) for t in t1_i64]):
+        utils.assert_close(r.cpu(), exp)
+
+      res = torch._foreach_sub([t.to("tpu") for t in t1_cpu], scalars=scalars)
+      for r, exp in zip(
+          res, [(t - s).to(dtype) for t, s in zip(t1_i64, scalars)]
+      ):
+        utils.assert_close(r.cpu(), exp)
+
+      inplace = [t.to("tpu") for t in t1_cpu]
+      torch._foreach_sub_(inplace, scalar=scalar)
+      for r, exp in zip(inplace, [(t - scalar).to(dtype) for t in t1_i64]):
+        utils.assert_close(r.cpu(), exp)
+
+      inplace = [t.to("tpu") for t in t1_cpu]
+      torch._foreach_sub_(inplace, scalars=scalars)
+      for r, exp in zip(
+          inplace, [(t - s).to(dtype) for t, s in zip(t1_i64, scalars)]
+      ):
+        utils.assert_close(r.cpu(), exp)
+
+      # _foreach_clamp_max / _foreach_clamp_max_
+      res = torch._foreach_clamp_max([t.to("tpu") for t in t1_cpu], scalar=25)
+      for r, exp in zip(res, [t.clamp_max(25).to(dtype) for t in t1_i64]):
+        utils.assert_close(r.cpu(), exp)
+
+      res = torch._foreach_clamp_max(
+          [t.to("tpu") for t in t1_cpu], scalars=[15, 35]
+      )
+      for r, exp in zip(
+          res, [t.clamp_max(s).to(dtype) for t, s in zip(t1_i64, [15, 35])]
+      ):
+        utils.assert_close(r.cpu(), exp)
+
+      inplace = [t.to("tpu") for t in t1_cpu]
+      torch._foreach_clamp_max_(inplace, scalar=25)
+      for r, exp in zip(inplace, [t.clamp_max(25).to(dtype) for t in t1_i64]):
+        utils.assert_close(r.cpu(), exp)
+
+      inplace = [t.to("tpu") for t in t1_cpu]
+      torch._foreach_clamp_max_(inplace, scalars=[15, 35])
+      for r, exp in zip(
+          inplace,
+          [t.clamp_max(s).to(dtype) for t, s in zip(t1_i64, [15, 35])],
+      ):
+        utils.assert_close(r.cpu(), exp)
+
+      # _foreach_clamp_min / _foreach_clamp_min_
+      res = torch._foreach_clamp_min([t.to("tpu") for t in t1_cpu], scalar=15)
+      for r, exp in zip(res, [t.clamp_min(15).to(dtype) for t in t1_i64]):
+        utils.assert_close(r.cpu(), exp)
+
+      res = torch._foreach_clamp_min(
+          [t.to("tpu") for t in t1_cpu], scalars=[15, 35]
+      )
+      for r, exp in zip(
+          res, [t.clamp_min(s).to(dtype) for t, s in zip(t1_i64, [15, 35])]
+      ):
+        utils.assert_close(r.cpu(), exp)
+
+      inplace = [t.to("tpu") for t in t1_cpu]
+      torch._foreach_clamp_min_(inplace, scalar=15)
+      for r, exp in zip(inplace, [t.clamp_min(15).to(dtype) for t in t1_i64]):
+        utils.assert_close(r.cpu(), exp)
+
+      inplace = [t.to("tpu") for t in t1_cpu]
+      torch._foreach_clamp_min_(inplace, scalars=[15, 35])
+      for r, exp in zip(
+          inplace,
+          [t.clamp_min(s).to(dtype) for t, s in zip(t1_i64, [15, 35])],
+      ):
+        utils.assert_close(r.cpu(), exp)
+
 
 if __name__ == "__main__":
   absltest.main()
