@@ -181,14 +181,6 @@ ACCURACY_OVERRIDES_VS_GPU = {
     "_foreach_acos": {
         torch.complex64: {"rtol": 5.2e-5, "atol": 6.7e-5},
     },
-    "_foreach_addcdiv": {
-        torch.bfloat16: {"rtol": 1.7e-2, "atol": 2.2e-2},
-        torch.float16: {"rtol": 1.2e-3, "atol": 3.3e-3},
-    },
-    "_foreach_addcmul": {
-        torch.bfloat16: {"rtol": 2.4e-2, "atol": 2.9e-2},
-        torch.float16: {"rtol": 3.1e-3, "atol": 3.8e-3},
-    },
     "_foreach_cos": {
         torch.complex64: {"rtol": 5.5e-6},
     },
@@ -1141,9 +1133,6 @@ ACCURACY_OVERRIDES_GRAD_VS_GPU: dict[
             torch.float16: {"rtol": 2.7e-1, "atol": 2.5e-1},
             torch.float32: {"rtol": 4.3e-1, "atol": 9.3e-1},
             torch.float64: {"rtol": 6e-6, "atol": 7.7e-6},
-        },
-        "nn.functional.softplus": {
-            torch.float16: {"rtol": 1.5e-3, "atol": 1.3e-4},
         },
         "norm": {
             torch.complex64: {"rtol": 8.2e-6},
@@ -2141,7 +2130,6 @@ class TestOps(op_testing.OpInfoTestBase):
 
   @category("foreach")
   def test_foreach_addcmul(self):
-    # TODO(b/494218929): Fix the high tolerance of 1e-2.
     self.do_test_op(
         "_foreach_addcmul",
         # TODO(b/485291373): fix _foreach_addcmul_() failing with complex
