@@ -1268,6 +1268,298 @@ class OpsUnitTest(TorchTpuVsCpuTestBase):
             utils.assert_close(l_tpu.cpu(), l_cpu)
             utils.assert_close(u_tpu.cpu(), u_cpu)
 
+  @parameterized.product(
+      dtype=[torch.float32, torch.complex64],
+      shape=[(4, 4), (3, 5), (5, 3), (2, 3, 4, 4), (0, 4, 4), (0, 0)],
+  )
+  def test_linalg_lu_compile(self, dtype: torch.dtype, shape: tuple[int, ...]):
+    torch._dynamo.reset()
+    self.addCleanup(torch._dynamo.reset)
+    torch.manual_seed(0)
+    golden_matrix = torch.randn(shape, dtype=dtype)
+    tpu_matrix = golden_matrix.to("tpu")
+
+    @torch.compile(fullgraph=True)
+    def compiled_lu(matrix: torch.Tensor):
+      return torch.linalg.lu(matrix)
+
+    tpu_perm, tpu_lower, tpu_upper = compiled_lu(tpu_matrix)
+
+    batch_dims, rows, cols = shape[:-2], shape[-2], shape[-1]
+    min_dim = min(rows, cols)
+    self.assertEqual(tpu_perm.shape, (*batch_dims, rows, rows))
+    self.assertEqual(tpu_lower.shape, (*batch_dims, rows, min_dim))
+    self.assertEqual(tpu_upper.shape, (*batch_dims, min_dim, cols))
+    cpu_perm = tpu_perm.cpu()
+    cpu_lower = tpu_lower.cpu()
+    cpu_upper = tpu_upper.cpu()
+    expected_identity = torch.eye(rows, dtype=dtype).expand(
+        *batch_dims, rows, rows
+    )
+    utils.assert_close(cpu_perm * (cpu_perm - 1), torch.zeros_like(cpu_perm))
+    utils.assert_close(cpu_perm @ cpu_perm.transpose(-2, -1), expected_identity)
+    lower_diagonal = torch.diagonal(cpu_lower, dim1=-2, dim2=-1)
+    utils.assert_close(
+        torch.triu(cpu_lower, diagonal=1), torch.zeros_like(cpu_lower)
+    )
+    utils.assert_close(lower_diagonal, torch.ones_like(lower_diagonal))
+    utils.assert_close(
+        torch.tril(cpu_upper, diagonal=-1), torch.zeros_like(cpu_upper)
+    )
+    reconstructed = cpu_perm @ cpu_lower @ cpu_upper
+    utils.assert_close(reconstructed, golden_matrix, rtol=1e-4, atol=1e-4)
+
+  def test_linalg_lu_compile_non_contiguous_input(self):
+    torch._dynamo.reset()
+    self.addCleanup(torch._dynamo.reset)
+    base_matrix = torch.tensor(
+        [[0.0, 4.0, 1.0], [2.0, 1.0, 3.0], [1.0, 2.0, 5.0]],
+        dtype=torch.float32,
+    )
+    golden_matrix = base_matrix.transpose(-2, -1)
+    tpu_matrix = base_matrix.to("tpu").transpose(-2, -1)
+
+    @torch.compile(fullgraph=True)
+    def compiled_lu(matrix: torch.Tensor):
+      return torch.linalg.lu(matrix)
+
+    tpu_perm, tpu_lower, tpu_upper = compiled_lu(tpu_matrix)
+
+    reconstructed = tpu_perm.cpu() @ tpu_lower.cpu() @ tpu_upper.cpu()
+    utils.assert_close(reconstructed, golden_matrix, rtol=1e-4, atol=1e-4)
+
+  def test_linalg_lu_eager_singular_matrix(self):
+    singular_matrix = torch.tensor(
+        [[1.0, 2.0], [2.0, 4.0]], dtype=torch.float32
+    )
+    tpu_perm, tpu_lower, tpu_upper = torch.linalg.lu(singular_matrix.to("tpu"))
+    reconstructed = tpu_perm.cpu() @ tpu_lower.cpu() @ tpu_upper.cpu()
+    utils.assert_close(reconstructed, singular_matrix, rtol=1e-4, atol=1e-4)
+
+  def test_linalg_lu_compile_singular_matrix(self):
+    torch._dynamo.reset()
+    self.addCleanup(torch._dynamo.reset)
+    singular_matrix = torch.tensor(
+        [[1.0, 2.0], [2.0, 4.0]], dtype=torch.float32
+    )
+
+    @torch.compile(fullgraph=True)
+    def compiled_lu(matrix: torch.Tensor):
+      return torch.linalg.lu(matrix)
+
+    tpu_perm, tpu_lower, tpu_upper = compiled_lu(singular_matrix.to("tpu"))
+
+    reconstructed = tpu_perm.cpu() @ tpu_lower.cpu() @ tpu_upper.cpu()
+    utils.assert_close(reconstructed, singular_matrix, rtol=1e-4, atol=1e-4)
+
+  @parameterized.product(
+      dtype=[torch.float32, torch.complex64],
+      shape=[(3, 3), (2, 3, 3), (3, 5), (5, 3), (0, 3, 3), (0, 0)],
+      unpack_data=[True, False],
+      unpack_pivots=[True, False],
+  )
+  def test_lu_unpack_compile(
+      self,
+      dtype: torch.dtype,
+      shape: tuple[int, ...],
+      unpack_data: bool,
+      unpack_pivots: bool,
+  ):
+    torch._dynamo.reset()
+    self.addCleanup(torch._dynamo.reset)
+    torch.manual_seed(0)
+    golden_matrix = torch.randn(shape, dtype=dtype)
+    golden_lu, golden_pivots = torch.linalg.lu_factor(golden_matrix)
+    tpu_lu = golden_lu.to("tpu")
+    tpu_pivots = golden_pivots.to("tpu")
+
+    @torch.compile(fullgraph=True)
+    def compiled_lu_unpack(lu_data: torch.Tensor, lu_pivots: torch.Tensor):
+      return torch.lu_unpack(
+          lu_data,
+          lu_pivots,
+          unpack_data=unpack_data,
+          unpack_pivots=unpack_pivots,
+      )
+
+    golden_perm, golden_lower, golden_upper = torch.lu_unpack(
+        golden_lu,
+        golden_pivots,
+        unpack_data=unpack_data,
+        unpack_pivots=unpack_pivots,
+    )
+    tpu_perm, tpu_lower, tpu_upper = compiled_lu_unpack(tpu_lu, tpu_pivots)
+
+    utils.assert_close(tpu_perm.cpu(), golden_perm)
+    utils.assert_close(tpu_lower.cpu(), golden_lower)
+    utils.assert_close(tpu_upper.cpu(), golden_upper)
+
+  def test_lu_unpack_compile_identity_pivots(self):
+    torch._dynamo.reset()
+    self.addCleanup(torch._dynamo.reset)
+    golden_matrix = torch.tensor(
+        [[5.0, 1.0, 0.0], [1.0, 4.0, 1.0], [0.0, 1.0, 3.0]],
+        dtype=torch.float32,
+    )
+    golden_lu, golden_pivots = torch.linalg.lu_factor(golden_matrix)
+
+    @torch.compile(fullgraph=True)
+    def compiled_lu_unpack(lu_data: torch.Tensor, lu_pivots: torch.Tensor):
+      return torch.lu_unpack(lu_data, lu_pivots)
+
+    golden_perm, golden_lower, golden_upper = torch.lu_unpack(
+        golden_lu, golden_pivots
+    )
+    tpu_perm, tpu_lower, tpu_upper = compiled_lu_unpack(
+        golden_lu.to("tpu"), golden_pivots.to("tpu")
+    )
+
+    utils.assert_close(tpu_perm.cpu(), golden_perm)
+    utils.assert_close(tpu_lower.cpu(), golden_lower)
+    utils.assert_close(tpu_upper.cpu(), golden_upper)
+
+  @parameterized.product(
+      dtype=[torch.float32, torch.complex64],
+      shapes_and_left=[
+          ((4, 4), (4, 2), True),
+          ((4, 4), (2, 4), False),
+          ((2, 4, 4), (2, 4, 2), True),
+          ((2, 4, 4), (2, 2, 4), False),
+          ((0, 4, 4), (0, 4, 2), True),
+      ],
+      adjoint=[False, True],
+  )
+  def test_linalg_lu_solve_compile(
+      self,
+      dtype: torch.dtype,
+      shapes_and_left: tuple[tuple[int, ...], tuple[int, ...], bool],
+      adjoint: bool,
+  ):
+    torch._dynamo.reset()
+    self.addCleanup(torch._dynamo.reset)
+    torch.manual_seed(1)
+    matrix_shape, rhs_shape, left = shapes_and_left
+    golden_matrix = torch.randn(matrix_shape, dtype=dtype) + 3.0 * torch.eye(
+        4, dtype=dtype
+    )
+    golden_lu, golden_pivots = torch.linalg.lu_factor(golden_matrix)
+    golden_rhs = torch.randn(rhs_shape, dtype=dtype)
+    tpu_lu = golden_lu.to("tpu")
+    tpu_pivots = golden_pivots.to("tpu")
+    tpu_rhs = golden_rhs.to("tpu")
+
+    @torch.compile(fullgraph=True)
+    def compiled_lu_solve(
+        lu_data: torch.Tensor, lu_pivots: torch.Tensor, rhs: torch.Tensor
+    ):
+      return torch.linalg.lu_solve(
+          lu_data, lu_pivots, rhs, left=left, adjoint=adjoint
+      )
+
+    golden_solution = torch.linalg.lu_solve(
+        golden_lu, golden_pivots, golden_rhs, left=left, adjoint=adjoint
+    )
+    tpu_solution = compiled_lu_solve(tpu_lu, tpu_pivots, tpu_rhs)
+
+    utils.assert_close(
+        tpu_solution.cpu(), golden_solution, rtol=1e-4, atol=1e-4
+    )
+
+  @parameterized.named_parameters(
+      ("2d_rhs", (4, 4), (4, 2)),
+      ("1d_rhs", (4, 4), (4,)),
+      ("batched_3d", (2, 4, 4), (2, 4, 2)),
+      ("empty_batch", (0, 4, 4), (0, 4, 2)),
+  )
+  def test_linalg_solve_ex_compile(
+      self, matrix_shape: tuple[int, ...], rhs_shape: tuple[int, ...]
+  ):
+    torch._dynamo.reset()
+    self.addCleanup(torch._dynamo.reset)
+    torch.manual_seed(1)
+    base_matrix = torch.tensor(
+        [
+            [0.0, 2.0, 1.0, 1.0],
+            [4.0, 1.0, 2.0, 0.0],
+            [1.0, 3.0, 5.0, 1.0],
+            [0.5, 1.0, 0.5, 4.0],
+        ],
+        dtype=torch.float32,
+    )
+    golden_matrix = base_matrix.expand(matrix_shape).clone()
+    golden_rhs = torch.randn(rhs_shape, dtype=torch.float32)
+
+    @torch.compile(fullgraph=True)
+    def compiled_solve_ex(matrix: torch.Tensor, rhs: torch.Tensor):
+      return torch.linalg.solve_ex(matrix, rhs)
+
+    golden_solution, golden_info = torch.linalg.solve_ex(
+        golden_matrix, golden_rhs
+    )
+    tpu_solution, tpu_info = compiled_solve_ex(
+        golden_matrix.to("tpu"), golden_rhs.to("tpu")
+    )
+
+    utils.assert_close(
+        tpu_solution.cpu(), golden_solution, rtol=1e-4, atol=1e-4
+    )
+    self.assertEqual(tpu_info.cpu().tolist(), golden_info.tolist())
+
+  @parameterized.named_parameters(
+      ("2d_rhs", (4, 4), (4, 2)),
+      ("1d_rhs", (4, 4), (4,)),
+      ("batched_3d", (2, 4, 4), (2, 4, 2)),
+      ("empty_batch", (0, 4, 4), (0, 4, 2)),
+  )
+  def test_linalg_solve_compile(
+      self, matrix_shape: tuple[int, ...], rhs_shape: tuple[int, ...]
+  ):
+    torch._dynamo.reset()
+    self.addCleanup(torch._dynamo.reset)
+    torch.manual_seed(1)
+    base_matrix = torch.tensor(
+        [
+            [0.0, 2.0, 1.0, 1.0],
+            [4.0, 1.0, 2.0, 0.0],
+            [1.0, 3.0, 5.0, 1.0],
+            [0.5, 1.0, 0.5, 4.0],
+        ],
+        dtype=torch.float32,
+    )
+    golden_matrix = base_matrix.expand(matrix_shape).clone()
+    golden_rhs = torch.randn(rhs_shape, dtype=torch.float32)
+
+    @torch.compile(fullgraph=True)
+    def compiled_solve(matrix: torch.Tensor, rhs: torch.Tensor):
+      return torch.linalg.solve(matrix, rhs)
+
+    golden_solution = torch.linalg.solve(golden_matrix, golden_rhs)
+    tpu_solution = compiled_solve(golden_matrix.to("tpu"), golden_rhs.to("tpu"))
+
+    utils.assert_close(
+        tpu_solution.cpu(), golden_solution, rtol=1e-4, atol=1e-4
+    )
+
+  def test_linalg_solve_ex_compile_singular_matrix(self):
+    torch._dynamo.reset()
+    self.addCleanup(torch._dynamo.reset)
+    singular_matrix = torch.tensor(
+        [[1.0, 2.0], [2.0, 4.0]], dtype=torch.float32
+    )
+    golden_rhs = torch.tensor([1.0, 2.0], dtype=torch.float32)
+
+    @torch.compile(fullgraph=True)
+    def compiled_solve_ex(matrix: torch.Tensor, rhs: torch.Tensor):
+      return torch.linalg.solve_ex(matrix, rhs)
+
+    _, golden_info = torch.linalg.solve_ex(singular_matrix, golden_rhs)
+    _, tpu_info = compiled_solve_ex(
+        singular_matrix.to("tpu"), golden_rhs.to("tpu")
+    )
+
+    self.assertGreater(int(tpu_info.cpu().item()), 0)
+    self.assertEqual(tpu_info.cpu().tolist(), golden_info.tolist())
+
   def test_assert_close_partial_override(self):
     """Tests that utils.assert_close works with partial numeric overrides.
 
