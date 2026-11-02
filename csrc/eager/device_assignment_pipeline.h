@@ -24,6 +24,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
+#include "csrc/eager/device_assignment.h"
 #include "csrc/eager/device_buffer.h"
 #include "csrc/ops/op_names.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -47,18 +48,19 @@ struct PallasDeviceAssignment {
 // Resolves a single target device assignment across `ops` and `pallas_ops`.
 // If `pallas_ops` is non-empty, its device assignment serves as the
 // authoritative anchor. If the ops run on different device sets, resolves to
-// their global device assignments when those share one device set. Otherwise,
-// differing device assignments emit an explicit diagnostic warning and return
-// an error (or throw if Pallas DAs conflict).
+// the smallest closed union of subgroup tiles (the least common denominator of
+// the ops' layouts, up to the full world) that covers all ops in the
+// traversal. Otherwise, differing device assignments emit an explicit
+// diagnostic warning and return an error (or throw if Pallas DAs conflict).
 absl::StatusOr<std::vector<int64_t>>  // INT_VEC_OK
 ResolveDeviceAssignment(
     absl::Span<const OpDeviceAssignment> ops,
     absl::Span<const PallasDeviceAssignment> pallas_ops = {});
 
-// Resolves a single target device assignment across all deferred operations in
-// `execution_order` by delegating to `ResolveDeviceAssignment`.
-absl::StatusOr<std::vector<int64_t>>  // INT_VEC_OK
-ResolveDeviceAssignmentForTraversal(
+// Resolves the target `DeviceAssignment` (`.local`, `.global`, and
+// `.contains_pallas_kernel`) across all deferred operations in
+// `execution_order`.
+absl::StatusOr<DeviceAssignment> ResolveDeviceAssignmentForTraversal(
     absl::Span<const SharedDeviceBufferList> execution_order,
     absl::Span<const int64_t> pallas_device_assignment = {});
 
@@ -66,9 +68,9 @@ ResolveDeviceAssignmentForTraversal(
 // `source_target_pairs`, and CustomCall `backend_config` replica groups) from
 // `op_da` into partition indices of `resolved_da` using 1-to-1 index
 // permutation. If `op_da` is not a permutation of `resolved_da`, instead tiles
-// the attributes over every group of the op's layout, `global_da` (the devices
-// of every group, group by group), which must be a permutation of
-// `resolved_da`.
+// the attributes over the groups of the op's layout, `global_da` (the devices
+// of every group, group by group), that lie in `resolved_da`, whose union must
+// be a permutation of `resolved_da`.
 absl::Status RewriteAndTileOperationForSubgroup(
     mlir::Operation* absl_nonnull root_op, absl::Span<const int64_t> op_da,
     absl::Span<const int64_t> resolved_da,

@@ -28,9 +28,16 @@
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
 #include "c10/util/Exception.h"
+#include "csrc/common/cache_key.h"
+#include "csrc/common/dimension_types.h"
 #include "csrc/common/error_utils.h"
+#include "csrc/common/shape.h"
 #include "csrc/common/status_test_utils.h"
+#include "csrc/eager/device_assignment.h"
+#include "csrc/eager/device_buffer.h"
+#include "csrc/ops/op_builder_utils.h"
 #include "csrc/ops/op_names.h"
+#include "csrc/ops/python_context.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "llvm/ADT/APInt.h"
@@ -49,6 +56,24 @@
 
 namespace torch_tpu {
 namespace {
+
+absl::StatusOr<DynamicMlirOpResults> DummyBuilder(
+    mlir::MlirBuilder& /*builder*/, absl::Span<mlir::MlirOp> /*inputs*/) {
+  return DynamicMlirOpResults{};
+}
+
+absl::StatusOr<SharedDeviceBufferList> MakeDeferredNode(
+    OpName op_name, DeviceAssignment device_assignment) {
+  ScopedPythonContextCapturer capturer(op_name);
+  const Shape shape(Dimensions{8}, mlir::ElementType::F32);
+  TT_ASSIGN_OR_RETURN(
+      std::vector<DeviceBufferRef> refs,
+      DeviceBufferList::CreateDeferred(
+          op_name, DummyBuilder, /*inputs=*/{}, OpParamCacheKeys::Empty(),
+          {shape}, OpSplitMode::kNone, /*donated_indices=*/{},
+          std::move(device_assignment)));
+  return refs[0].device_buffer_list();
+}
 
 std::vector<int64_t> ExtractDenseIntAttrValues(  // INT_VEC_OK
     mlir::Operation* op, std::string_view attr_name) {
@@ -1074,6 +1099,287 @@ TEST(DeviceAssignmentPipelineTest,
   // localizes to {2, 0, 3, 1} and slice 1 to {0, 2, 1, 3}.
   EXPECT_FALSE(SamePerSliceCommunicationPattern(rg_c_bad, /*group_size=*/4,
                                                 resolved_da_bad));
+}
+
+TEST(DeviceAssignmentPipelineTest,
+     ScansWithoutPallasKernelsResolveToWiderLayout) {
+  const std::vector<int64_t> subgroup_da = {5, 4, 7, 6};  // INT_VEC_OK
+  const std::vector<int64_t>                              // INT_VEC_OK
+      layout_da = {5, 4, 7, 6, 3, 2, 0, 1};
+
+  TT_ASSERT_OK_AND_ASSIGN(
+      SharedDeviceBufferList fwd_scan,
+      MakeDeferredNode(OpName::kCustomKernel,
+                       DeviceAssignment(subgroup_da, layout_da,
+                                        /*contains_pallas_kernel=*/false)));
+  TT_ASSERT_OK_AND_ASSIGN(
+      SharedDeviceBufferList bwd_scan,
+      MakeDeferredNode(OpName::kCustomKernel,
+                       DeviceAssignment(layout_da, /*global=*/{},
+                                        /*contains_pallas_kernel=*/false)));
+
+  const std::vector<SharedDeviceBufferList> execution_order = {fwd_scan,
+                                                               bwd_scan};
+  TT_ASSERT_OK_AND_ASSIGN(const DeviceAssignment resolved_da,
+                          ResolveDeviceAssignmentForTraversal(execution_order));
+  EXPECT_EQ(resolved_da.local, layout_da);
+  EXPECT_TRUE(resolved_da.global.empty());
+  EXPECT_FALSE(resolved_da.contains_pallas_kernel);
+}
+
+TEST(DeviceAssignmentPipelineTest,
+     ResolveDeviceAssignmentForTraversalPopulatesGlobalUnlessPallasPresent) {
+  const std::vector<int64_t> subgroup_da = {5, 4, 7, 6};  // INT_VEC_OK
+  const std::vector<int64_t>                              // INT_VEC_OK
+      layout_da = {5, 4, 7, 6, 3, 2, 0, 1};
+
+  TT_ASSERT_OK_AND_ASSIGN(
+      SharedDeviceBufferList collective_node,
+      MakeDeferredNode(OpName::kDistributedAllGather,
+                       DeviceAssignment(subgroup_da, layout_da,
+                                        /*contains_pallas_kernel=*/false)));
+
+  const std::vector<SharedDeviceBufferList> collective_only = {collective_node};
+  TT_ASSERT_OK_AND_ASSIGN(const DeviceAssignment collective_da,
+                          ResolveDeviceAssignmentForTraversal(collective_only));
+  EXPECT_EQ(collective_da.local, subgroup_da);
+  EXPECT_EQ(collective_da.global, layout_da);
+  EXPECT_FALSE(collective_da.contains_pallas_kernel);
+
+  TT_ASSERT_OK_AND_ASSIGN(
+      SharedDeviceBufferList full_layout_node,
+      MakeDeferredNode(OpName::kDistributedAllGather,
+                       DeviceAssignment(layout_da, layout_da,
+                                        /*contains_pallas_kernel=*/false)));
+  TT_ASSERT_OK_AND_ASSIGN(
+      const DeviceAssignment full_layout_da,
+      ResolveDeviceAssignmentForTraversal({full_layout_node}));
+  EXPECT_EQ(full_layout_da.local, layout_da);
+  EXPECT_TRUE(full_layout_da.global.empty());
+  EXPECT_FALSE(full_layout_da.contains_pallas_kernel);
+
+  TT_ASSERT_OK_AND_ASSIGN(
+      SharedDeviceBufferList pallas_node,
+      MakeDeferredNode(OpName::kCustomKernel,
+                       DeviceAssignment(subgroup_da, /*global=*/{},
+                                        /*contains_pallas_kernel=*/true)));
+  const std::vector<SharedDeviceBufferList> with_pallas = {collective_node,
+                                                           pallas_node};
+  TT_ASSERT_OK_AND_ASSIGN(const DeviceAssignment with_pallas_da,
+                          ResolveDeviceAssignmentForTraversal(with_pallas));
+  EXPECT_EQ(with_pallas_da.local, subgroup_da);
+  EXPECT_TRUE(with_pallas_da.global.empty());
+  EXPECT_TRUE(with_pallas_da.contains_pallas_kernel);
+}
+
+TEST(DeviceAssignmentPipelineTest,
+     ScanContainingPallasKernelAnchorsDeviceAssignmentAndThrowsOnConflict) {
+  const std::vector<int64_t> subgroup_da = {5, 4, 7, 6};  // INT_VEC_OK
+  const std::vector<int64_t>                              // INT_VEC_OK
+      layout_da = {5, 4, 7, 6, 3, 2, 0, 1};
+
+  TT_ASSERT_OK_AND_ASSIGN(
+      SharedDeviceBufferList scan_with_pallas_1,
+      MakeDeferredNode(OpName::kCustomKernel,
+                       DeviceAssignment(subgroup_da, /*global=*/{},
+                                        /*contains_pallas_kernel=*/true)));
+  TT_ASSERT_OK_AND_ASSIGN(
+      SharedDeviceBufferList scan_with_pallas_2,
+      MakeDeferredNode(OpName::kCustomKernel,
+                       DeviceAssignment(layout_da, /*global=*/{},
+                                        /*contains_pallas_kernel=*/true)));
+
+  TT_ASSERT_OK_AND_ASSIGN(
+      const DeviceAssignment single_scan_da,
+      ResolveDeviceAssignmentForTraversal({scan_with_pallas_1}));
+  EXPECT_EQ(single_scan_da.local, subgroup_da);
+  EXPECT_TRUE(single_scan_da.contains_pallas_kernel);
+
+  constexpr std::string_view kExpectedMessage =
+      "expected Pallas kernels and scans in the same program to have the same "
+      "device assignment, got ";
+  bool caught = false;
+  try {
+    (void)ResolveDeviceAssignmentForTraversal(
+        {scan_with_pallas_1, scan_with_pallas_2});
+  } catch (const c10::Error& e) {
+    caught = true;
+    EXPECT_THAT(e.what(), testing::HasSubstr(kExpectedMessage));
+  } catch (const torch_tpu::TtError& e) {
+    caught = true;
+    EXPECT_THAT(e.what(), testing::HasSubstr(kExpectedMessage));
+  }
+  EXPECT_TRUE(caught);
+}
+
+TEST(DeviceAssignmentPipelineTest,
+     MixedSubgroupsResolveToLeastCommonDenominatorSubgroup) {
+  const std::vector<int64_t>  // INT_VEC_OK
+      tp_layout = {0, 1, 2, 3, 4, 5, 6, 7};
+  const std::vector<int64_t>  // INT_VEC_OK
+      cp_layout = {0, 2, 1, 3, 4, 6, 5, 7};
+  const std::vector<int64_t>  // INT_VEC_OK
+      dp_layout = {0, 4, 1, 5, 2, 6, 3, 7};
+
+  const std::vector<int64_t> stage_0_lcd = {0, 1, 2, 3};  // INT_VEC_OK
+  for (const std::vector<int64_t>& tp_da :                // INT_VEC_OK
+       {std::vector<int64_t>{0, 1},                       // INT_VEC_OK
+        std::vector<int64_t>{2, 3}}) {                    // INT_VEC_OK
+    for (const std::vector<int64_t>& cp_da :              // INT_VEC_OK
+         {std::vector<int64_t>{0, 2},                     // INT_VEC_OK
+          std::vector<int64_t>{1, 3}}) {                  // INT_VEC_OK
+      TT_ASSERT_OK_AND_ASSIGN(
+          const std::vector<int64_t> resolved_da,  // INT_VEC_OK
+          ResolveDeviceAssignment({
+              OpDeviceAssignment{OpName::kDistributedAllReduce, tp_da,
+                                 tp_layout},
+              OpDeviceAssignment{OpName::kDistributedAllGather, cp_da,
+                                 cp_layout},
+          }));
+      EXPECT_EQ(resolved_da, stage_0_lcd);
+    }
+  }
+
+  const std::vector<int64_t> tp_stage_1 = {4, 5};         // INT_VEC_OK
+  const std::vector<int64_t> cp_stage_1 = {4, 6};         // INT_VEC_OK
+  const std::vector<int64_t> stage_1_lcd = {4, 5, 6, 7};  // INT_VEC_OK
+  TT_ASSERT_OK_AND_ASSIGN(
+      const std::vector<int64_t> resolved_stage_1,  // INT_VEC_OK
+      ResolveDeviceAssignment({
+          OpDeviceAssignment{OpName::kDistributedAllReduce, tp_stage_1,
+                             tp_layout},
+          OpDeviceAssignment{OpName::kDistributedAllGather, cp_stage_1,
+                             cp_layout},
+      }));
+  EXPECT_EQ(resolved_stage_1, stage_1_lcd);
+
+  const std::vector<int64_t> dp_da = {0, 4};  // INT_VEC_OK
+  TT_ASSERT_OK_AND_ASSIGN(
+      const std::vector<int64_t> resolved_world,  // INT_VEC_OK
+      ResolveDeviceAssignment({
+          OpDeviceAssignment{OpName::kDistributedAllReduce, tp_stage_1,
+                             tp_layout},
+          OpDeviceAssignment{OpName::kDistributedAllGather, cp_stage_1,
+                             cp_layout},
+          OpDeviceAssignment{OpName::kDistributedAllReduce, dp_da, dp_layout},
+      }));
+  EXPECT_EQ(resolved_world, tp_layout);
+}
+
+TEST(DeviceAssignmentPipelineTest,
+     RewriteAndTileOperationForSubgroupTilesOverClosedSubgroupSubset) {
+  const std::vector<int64_t>  // INT_VEC_OK
+      tp_layout = {0, 1, 2, 3, 4, 5, 6, 7};
+  const std::vector<int64_t>  // INT_VEC_OK
+      cp_layout = {0, 2, 1, 3, 4, 6, 5, 7};
+
+  mlir::MLIRContext mlir_context;
+  mlir_context.loadDialect<mlir::stablehlo::StablehloDialect>();
+  mlir_context.loadDialect<mlir::func::FuncDialect>();
+
+  mlir::ModuleBuilder mb(mlir_context, "test_closed_subgroup_tiling");
+  mlir::func::FunctionBuilder fb(mb, "main");
+  auto tensor_type =
+      mlir::makeTensorType(mlir_context, {8}, mlir::ElementType::F32);
+  mlir::MlirOp arg = mlir::func::Argument(fb, tensor_type);
+  auto i64_type = mlir::IntegerType::get(&mlir_context, 64);
+
+  auto rg_attr = mlir::DenseIntElementsAttr::get(
+      mlir::RankedTensorType::get({1, 2}, i64_type),
+      llvm::ArrayRef<int64_t>({0, 1}));
+  auto st_attr = mlir::DenseIntElementsAttr::get(
+      mlir::RankedTensorType::get({2, 2}, i64_type),
+      llvm::ArrayRef<int64_t>({0, 1, 1, 0}));
+
+  mlir::MlirOp tp_op_s0 = mlir::stablehlo::Neg(arg);
+  mlir::Operation* raw_tp_s0 = tp_op_s0.getValue().getDefiningOp();
+  raw_tp_s0->setAttr("replica_groups", rg_attr);
+
+  mlir::MlirOp cp_op_s0 = mlir::stablehlo::Abs(tp_op_s0);
+  mlir::Operation* raw_cp_s0 = cp_op_s0.getValue().getDefiningOp();
+  raw_cp_s0->setAttr("replica_groups", rg_attr);
+  raw_cp_s0->setAttr("source_target_pairs", st_attr);
+
+  mlir::MlirOp tp_op_s1 = mlir::stablehlo::Neg(cp_op_s0);
+  mlir::Operation* raw_tp_s1 = tp_op_s1.getValue().getDefiningOp();
+  raw_tp_s1->setAttr("replica_groups", rg_attr);
+
+  mlir::MlirOp cp_op_s1 = mlir::stablehlo::Abs(tp_op_s1);
+  mlir::Operation* raw_cp_s1 = cp_op_s1.getValue().getDefiningOp();
+  raw_cp_s1->setAttr("replica_groups", rg_attr);
+
+  mlir::MlirOp bad_op = mlir::stablehlo::Neg(cp_op_s1);
+  mlir::Operation* raw_bad = bad_op.getValue().getDefiningOp();
+  raw_bad->setAttr("replica_groups", rg_attr);
+
+  mlir::func::Return(fb, {bad_op});
+  auto module = mb.build();
+
+  const std::vector<int64_t> op_tp_s0 = {0, 1};           // INT_VEC_OK
+  const std::vector<int64_t> op_cp_s0 = {0, 2};           // INT_VEC_OK
+  const std::vector<int64_t> resolved_s0 = {0, 1, 2, 3};  // INT_VEC_OK
+  ASSERT_TRUE(RewriteAndTileOperationForSubgroup(raw_tp_s0, op_tp_s0,
+                                                 resolved_s0, tp_layout)
+                  .ok());
+  ASSERT_TRUE(RewriteAndTileOperationForSubgroup(raw_cp_s0, op_cp_s0,
+                                                 resolved_s0, cp_layout)
+                  .ok());
+  EXPECT_THAT(ExtractDenseIntAttrValues(raw_tp_s0, "replica_groups"),
+              testing::ElementsAre(0, 1, 2, 3));
+  EXPECT_THAT(ExtractDenseIntAttrValues(raw_cp_s0, "replica_groups"),
+              testing::ElementsAre(0, 2, 1, 3));
+  EXPECT_THAT(ExtractDenseIntAttrValues(raw_cp_s0, "source_target_pairs"),
+              testing::ElementsAre(0, 2, 2, 0, 1, 3, 3, 1));
+
+  const std::vector<int64_t> op_tp_s1 = {4, 5};           // INT_VEC_OK
+  const std::vector<int64_t> op_cp_s1 = {4, 6};           // INT_VEC_OK
+  const std::vector<int64_t> resolved_s1 = {4, 5, 6, 7};  // INT_VEC_OK
+  ASSERT_TRUE(RewriteAndTileOperationForSubgroup(raw_tp_s1, op_tp_s1,
+                                                 resolved_s1, tp_layout)
+                  .ok());
+  ASSERT_TRUE(RewriteAndTileOperationForSubgroup(raw_cp_s1, op_cp_s1,
+                                                 resolved_s1, cp_layout)
+                  .ok());
+  EXPECT_THAT(ExtractDenseIntAttrValues(raw_tp_s1, "replica_groups"),
+              testing::ElementsAre(0, 1, 2, 3));
+  EXPECT_THAT(ExtractDenseIntAttrValues(raw_cp_s1, "replica_groups"),
+              testing::ElementsAre(0, 2, 1, 3));
+
+  const std::vector<int64_t> bad_resolved = {0, 1, 2, 4};  // INT_VEC_OK
+  const absl::Status status = RewriteAndTileOperationForSubgroup(
+      raw_bad, op_tp_s0, bad_resolved, tp_layout);
+  EXPECT_EQ(status.code(), error::kInvalidArgument);
+}
+
+TEST(DeviceAssignmentPipelineTest,
+     MiddleCaseSubgroupTraversalResolvesWiderCosetLayout) {
+  const std::vector<int64_t>  // INT_VEC_OK
+      tp_layout = {0, 1, 2, 3, 4, 5, 6, 7};
+  const std::vector<int64_t>  // INT_VEC_OK
+      dp_layout = {0, 4, 1, 5, 2, 6, 3, 7};
+
+  TT_ASSERT_OK_AND_ASSIGN(
+      SharedDeviceBufferList tp_node,
+      MakeDeferredNode(OpName::kDistributedAllReduce,
+                       DeviceAssignment({0, 1}, tp_layout,
+                                        /*contains_pallas_kernel=*/false)));
+  TT_ASSERT_OK_AND_ASSIGN(
+      SharedDeviceBufferList dp_node,
+      MakeDeferredNode(OpName::kDistributedAllReduce,
+                       DeviceAssignment({0, 4}, dp_layout,
+                                        /*contains_pallas_kernel=*/false)));
+
+  const std::vector<SharedDeviceBufferList> execution_order = {tp_node,
+                                                               dp_node};
+  TT_ASSERT_OK_AND_ASSIGN(const DeviceAssignment resolved_da,
+                          ResolveDeviceAssignmentForTraversal(execution_order));
+  const std::vector<int64_t> expected_coset = {0, 1, 4, 5};  // INT_VEC_OK
+  EXPECT_EQ(resolved_da.local, expected_coset);
+
+  const std::vector<int64_t> expected_layout = {// INT_VEC_OK
+                                                0, 1, 4, 5, 2, 3, 6, 7};
+  EXPECT_EQ(resolved_da.global, expected_layout);
+  EXPECT_FALSE(resolved_da.contains_pallas_kernel);
 }
 
 }  // namespace

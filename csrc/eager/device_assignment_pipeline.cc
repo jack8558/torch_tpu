@@ -35,6 +35,7 @@
 #include "absl/strings/str_join.h"
 #include "absl/types/span.h"
 #include "csrc/common/error_utils.h"
+#include "csrc/eager/device_assignment.h"
 #include "csrc/eager/device_buffer.h"
 #include "csrc/ops/op_names.h"
 #include "llvm/ADT/APInt.h"
@@ -210,38 +211,277 @@ void RewriteCustomCallBackendConfig(
               mlir::DictionaryAttr::get(op->getContext(), new_attrs));
 }
 
-// Resolves a program whose ops run on different device sets to the devices of
-// the ops' layouts (the world): each op's collectives are then tiled over every
-// group of its layout (see RewriteAndTileOperationForSubgroup). Returns
-// `mismatch` if an op's global devices differ from the others'.
+bool ExpandClosedSetWithGroup(absl::Span<const int64_t> group,
+                              absl::flat_hash_set<int64_t>* closed_devs) {
+  bool any_in = false;
+  bool all_in = true;
+  for (int64_t dev : group) {
+    if (closed_devs->contains(dev)) {
+      any_in = true;
+    } else {
+      all_in = false;
+    }
+  }
+  if (!any_in || all_in) {
+    return false;
+  }
+  closed_devs->insert(group.begin(), group.end());
+  return true;
+}
+
+bool CloseDeviceSetUnderOp(const OpDeviceAssignment& op,
+                           absl::flat_hash_set<int64_t>* closed_devs) {
+  const size_t group_size = op.device_assignment.size();
+  const absl::Span<const int64_t> global_da = op.global_device_assignment;
+  if (group_size == 0 || global_da.empty() ||
+      global_da.size() % group_size != 0) {
+    return false;
+  }
+  bool changed = false;
+  for (size_t offset = 0; offset < global_da.size(); offset += group_size) {
+    if (ExpandClosedSetWithGroup(global_da.subspan(offset, group_size),
+                                 closed_devs)) {
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Expands `closed_devs` in place to the smallest superset that is a union of
+// complete subgroup tiles for every op in `ops` that has a valid
+// `global_device_assignment`.
+void CloseDeviceSetUnderOpGroups(absl::Span<const OpDeviceAssignment> ops,
+                                 absl::flat_hash_set<int64_t>* closed_devs) {
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (const OpDeviceAssignment& op : ops) {
+      if (CloseDeviceSetUnderOp(op, closed_devs)) {
+        changed = true;
+      }
+    }
+  }
+}
+
+bool AppendGroupIfInClosedSet(absl::Span<const int64_t> group,
+                              const absl::flat_hash_set<int64_t>& closed_devs,
+                              absl::flat_hash_set<int64_t>* seen,
+                              std::vector<int64_t>* extracted) {  // INT_VEC_OK
+  const bool first_in = closed_devs.contains(group[0]);
+  for (int64_t dev : group) {
+    if (closed_devs.contains(dev) != first_in) {
+      return false;
+    }
+    if (first_in && !seen->insert(dev).second) {
+      return false;
+    }
+  }
+  if (first_in) {
+    extracted->insert(extracted->end(), group.begin(), group.end());
+  }
+  return true;
+}
+
+// Extracts the groups of `global_da` (each of size `group_size`) whose devices
+// belong to `closed_devs`, preserving group order and intra-group rank order.
+// Returns std::nullopt if `global_da` is not divisible by `group_size`, if any
+// group only partially intersects `closed_devs`, or if the extracted groups do
+// not cover `closed_devs` with unique devices.
+std::optional<std::vector<int64_t>>  // INT_VEC_OK
+ExtractGroupsInClosedSet(absl::Span<const int64_t> global_da, size_t group_size,
+                         const absl::flat_hash_set<int64_t>& closed_devs) {
+  if (group_size == 0 || global_da.empty() ||
+      global_da.size() % group_size != 0) {
+    return std::nullopt;
+  }
+  std::vector<int64_t> extracted;  // INT_VEC_OK
+  extracted.reserve(closed_devs.size());
+  absl::flat_hash_set<int64_t> seen;
+  seen.reserve(closed_devs.size());
+  for (size_t offset = 0; offset < global_da.size(); offset += group_size) {
+    if (!AppendGroupIfInClosedSet(global_da.subspan(offset, group_size),
+                                  closed_devs, &seen, &extracted)) {
+      return std::nullopt;
+    }
+  }
+  if (extracted.size() != closed_devs.size()) {
+    return std::nullopt;
+  }
+  return extracted;
+}
+
+bool CoversClosedSetWithUniqueDevices(
+    absl::Span<const int64_t> devices,
+    const absl::flat_hash_set<int64_t>& closed_devs) {
+  if (devices.size() != closed_devs.size()) {
+    return false;
+  }
+  absl::flat_hash_set<int64_t> seen;
+  seen.reserve(devices.size());
+  for (int64_t dev : devices) {
+    if (!closed_devs.contains(dev) || !seen.insert(dev).second) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<std::vector<int64_t>>  // INT_VEC_OK
+ResolveSingleOpClosedSubgroup(const OpDeviceAssignment& op, size_t op_index,
+                              const absl::flat_hash_set<int64_t>& closed_devs,
+                              absl::Span<const int64_t>* reference_world_da) {
+  if (op.global_device_assignment.empty()) {
+    if (!CoversClosedSetWithUniqueDevices(op.device_assignment, closed_devs)) {
+      return std::nullopt;
+    }
+    return std::vector<int64_t>(op.device_assignment.begin(),  // INT_VEC_OK
+                                op.device_assignment.end());
+  }
+  if (reference_world_da->empty()) {
+    *reference_world_da = op.global_device_assignment;
+  } else if (*reference_world_da != op.global_device_assignment &&
+             !VerifySameDeviceSet(
+                  *reference_world_da,
+                  OpDeviceAssignment{
+                      .op_name = op.op_name,
+                      .device_assignment = op.global_device_assignment,
+                  },
+                  op_index)
+                  .ok()) {
+    return std::nullopt;
+  }
+  return ExtractGroupsInClosedSet(op.global_device_assignment,
+                                  op.device_assignment.size(), closed_devs);
+}
+
+// Resolves a program whose ops run on different device sets to the smallest
+// closed union of subgroup tiles (the least common denominator of the ops'
+// layouts, up to the full world) that covers all ops in `ops` and `pallas_da`.
+// Each op's collectives are then tiled over the groups of its layout that lie
+// in the resolved device assignment (see RewriteAndTileOperationForSubgroup).
+// Returns `mismatch` if the ops cannot be reconciled into a common closed
+// device set.
 absl::StatusOr<std::vector<int64_t>>  // INT_VEC_OK
-ResolveGlobalDeviceAssignment(absl::Span<const OpDeviceAssignment> ops,
-                              absl::Span<const int64_t> pallas_da,
-                              absl::Status mismatch) {
-  std::vector<int64_t> resolved_da(pallas_da.begin(),  // INT_VEC_OK
-                                   pallas_da.end());
+ResolveClosedSubgroupDeviceAssignment(absl::Span<const OpDeviceAssignment> ops,
+                                      absl::Span<const int64_t> pallas_da,
+                                      absl::Status mismatch) {
+  absl::flat_hash_set<int64_t> closed_devs(pallas_da.begin(), pallas_da.end());
+  for (const OpDeviceAssignment& op : ops) {
+    closed_devs.insert(op.device_assignment.begin(),
+                       op.device_assignment.end());
+  }
+  CloseDeviceSetUnderOpGroups(ops, &closed_devs);
+
+  std::vector<int64_t> resolved_da;  // INT_VEC_OK
+  if (!pallas_da.empty()) {
+    if (!CoversClosedSetWithUniqueDevices(pallas_da, closed_devs)) {
+      return mismatch;
+    }
+    resolved_da.assign(pallas_da.begin(), pallas_da.end());
+  }
+
+  absl::Span<const int64_t> reference_world_da;
   for (size_t i = 0; i < ops.size(); ++i) {
-    const OpDeviceAssignment& op = ops[i];
-    if (op.device_assignment.empty()) {
+    if (ops[i].device_assignment.empty()) {
       continue;
     }
-    const absl::Span<const int64_t> global_da =
-        op.global_device_assignment.empty() ? op.device_assignment
-                                            : op.global_device_assignment;
-    if (resolved_da.empty()) {
-      resolved_da.assign(global_da.begin(), global_da.end());
-    } else if (resolved_da != global_da &&
-               !VerifySameDeviceSet(resolved_da,
-                                    OpDeviceAssignment{
-                                        .op_name = op.op_name,
-                                        .device_assignment = global_da,
-                                    },
-                                    i)
-                    .ok()) {
+    std::optional<std::vector<int64_t>> op_closed_da =  // INT_VEC_OK
+        ResolveSingleOpClosedSubgroup(ops[i], i, closed_devs,
+                                      &reference_world_da);
+    if (!op_closed_da.has_value()) {
       return mismatch;
+    }
+    if (resolved_da.empty()) {
+      resolved_da = *std::move(op_closed_da);
     }
   }
   return resolved_da;
+}
+
+std::optional<llvm::SmallVector<OpDeviceAssignment, 8>>
+CollectNonEmptyOpsWithGlobalLayout(absl::Span<const OpDeviceAssignment> ops) {
+  llvm::SmallVector<OpDeviceAssignment, 8> non_empty_ops;
+  for (const OpDeviceAssignment& op : ops) {
+    if (op.device_assignment.empty()) {
+      continue;
+    }
+    if (op.global_device_assignment.empty()) {
+      return std::nullopt;
+    }
+    non_empty_ops.push_back(op);
+  }
+  if (non_empty_ops.empty()) {
+    return std::nullopt;
+  }
+  return non_empty_ops;
+}
+
+bool ValidateCommonAnchorGlobalLayout(
+    absl::Span<const OpDeviceAssignment> non_empty_ops,
+    size_t resolved_da_size) {
+  const absl::Span<const int64_t> anchor_global_da =
+      non_empty_ops[0].global_device_assignment;
+  if (resolved_da_size == 0 || anchor_global_da.size() <= resolved_da_size ||
+      anchor_global_da.size() % resolved_da_size != 0) {
+    return false;
+  }
+  for (size_t i = 1; i < non_empty_ops.size(); ++i) {
+    if (non_empty_ops[i].global_device_assignment != anchor_global_da &&
+        !VerifySameDeviceSet(
+             anchor_global_da,
+             OpDeviceAssignment{
+                 .op_name = non_empty_ops[i].op_name,
+                 .device_assignment = non_empty_ops[i].global_device_assignment,
+             },
+             i)
+             .ok()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Resolves the wider layout device assignment across `ops` when the traversal
+// resolved to a subgroup `resolved_da` and does not contain a Pallas kernel.
+// Returns empty if no wider layout applies.
+std::vector<int64_t>  // INT_VEC_OK
+ResolveGlobalDeviceAssignmentForTraversal(
+    absl::Span<const OpDeviceAssignment> ops,
+    absl::Span<const int64_t> resolved_da) {
+  const std::optional<llvm::SmallVector<OpDeviceAssignment, 8>> non_empty_ops =
+      CollectNonEmptyOpsWithGlobalLayout(ops);
+  if (!non_empty_ops.has_value() ||
+      !ValidateCommonAnchorGlobalLayout(*non_empty_ops, resolved_da.size())) {
+    return {};
+  }
+  const absl::Span<const int64_t> anchor_global_da =
+      (*non_empty_ops)[0].global_device_assignment;
+  const size_t anchor_group_size = (*non_empty_ops)[0].device_assignment.size();
+  std::vector<int64_t> layout_da;  // INT_VEC_OK
+  layout_da.reserve(anchor_global_da.size());
+  absl::flat_hash_set<int64_t> visited;
+  visited.reserve(anchor_global_da.size());
+  for (int64_t seed_dev : anchor_global_da) {
+    if (visited.contains(seed_dev)) {
+      continue;
+    }
+    absl::flat_hash_set<int64_t> component_devs = {seed_dev};
+    CloseDeviceSetUnderOpGroups(*non_empty_ops, &component_devs);
+    std::optional<std::vector<int64_t>> component_da =  // INT_VEC_OK
+        component_devs.size() == resolved_da.size()
+            ? ExtractGroupsInClosedSet(anchor_global_da, anchor_group_size,
+                                       component_devs)
+            : std::nullopt;
+    if (!component_da.has_value()) {
+      return {};
+    }
+    visited.insert(component_devs.begin(), component_devs.end());
+    layout_da.insert(layout_da.end(), component_da->begin(),
+                     component_da->end());
+  }
+  return layout_da.size() == anchor_global_da.size()
+             ? layout_da
+             : std::vector<int64_t>{};  // INT_VEC_OK
 }
 
 // Tiles a 2D attribute of positions (`replica_groups` or
@@ -290,35 +530,60 @@ std::optional<mlir::DenseIntElementsAttr> TileReplicaGroupsAttr(
   return mlir::DenseIntElementsAttr::get(tiled_type, tiled);
 }
 
+std::optional<std::vector<std::vector<int64_t>>>  // INT_VEC_OK
+BuildSubgroupTiles(absl::Span<const int64_t> op_da,
+                   absl::Span<const int64_t> global_da,
+                   absl::Span<const int64_t> resolved_da) {
+  const size_t group_size = op_da.size();
+  if (group_size == 0) {
+    return std::nullopt;
+  }
+  const absl::flat_hash_set<int64_t> resolved_set(resolved_da.begin(),
+                                                  resolved_da.end());
+  for (int64_t dev : op_da) {
+    if (!resolved_set.contains(dev)) {
+      return std::nullopt;
+    }
+  }
+  const std::optional<std::vector<int64_t>> active_global_da =  // INT_VEC_OK
+      ExtractGroupsInClosedSet(global_da, group_size, resolved_set);
+  const std::optional<std::vector<int64_t>>  // INT_VEC_OK
+      rank_to_partition =
+          active_global_da.has_value()
+              ? BuildRankToPartition(*active_global_da, resolved_da)
+              : std::nullopt;
+  if (!rank_to_partition.has_value()) {
+    return std::nullopt;
+  }
+  const size_t num_groups = active_global_da->size() / group_size;
+  std::vector<std::vector<int64_t>> tiles(num_groups);  // INT_VEC_OK
+  for (size_t g = 0; g < num_groups; ++g) {
+    tiles[g].assign(rank_to_partition->begin() + g * group_size,
+                    rank_to_partition->begin() + (g + 1) * group_size);
+  }
+  return tiles;
+}
+
 // Rewrites the collectives of an op that runs on one group of a layout, whose
 // groups are `global_da` group by group, so that the program, which runs on
-// `resolved_da`, performs them on every group of the layout.
+// `resolved_da` (a union of one or more groups of `global_da`), performs them
+// on every group of the layout within `resolved_da`.
 absl::Status TileOperationOverGroups(mlir::Operation* absl_nonnull root_op,
                                      absl::Span<const int64_t> op_da,
                                      absl::Span<const int64_t> global_da,
                                      absl::Span<const int64_t> resolved_da) {
-  const int64_t group_size = op_da.size();
-  const std::optional<std::vector<int64_t>>  // INT_VEC_OK
-      rank_to_partition = BuildRankToPartition(global_da, resolved_da);
-  TT_RET_CHECK(group_size > 0 && !global_da.empty() &&
-                   global_da.size() % op_da.size() == 0 &&
-                   rank_to_partition.has_value(),
-               error::kInvalidArgument)
+  const std::optional<std::vector<std::vector<int64_t>>>  // INT_VEC_OK
+      tiles = BuildSubgroupTiles(op_da, global_da, resolved_da);
+  TT_RET_CHECK(tiles.has_value(), error::kInvalidArgument)
       << "op device assignment " << VectorToString(op_da)
       << " is not a permutation of the resolved device assignment "
       << VectorToString(resolved_da);
-  const int64_t num_groups = global_da.size() / group_size;
-  std::vector<std::vector<int64_t>> tiles(num_groups);  // INT_VEC_OK
-  for (int64_t g = 0; g < num_groups; ++g) {
-    tiles[g].assign(rank_to_partition->begin() + g * group_size,
-                    rank_to_partition->begin() + (g + 1) * group_size);
-  }
 
   absl::Status status = absl::OkStatus();
   const auto tile = [&]  // REF_CAPTURE_OK=called locally
       (mlir::DenseIntElementsAttr attr, std::string_view name, bool sort_rows) {
         std::optional<mlir::DenseIntElementsAttr> tiled =
-            TileReplicaGroupsAttr(attr, tiles, sort_rows);
+            TileReplicaGroupsAttr(attr, *tiles, sort_rows);
         if (!tiled.has_value()) {
           status = TT_ERROR(  // ERROR_COV_INFEASIBLE=collectives emit positions
                               // inside their group
@@ -390,8 +655,8 @@ ResolveDeviceAssignment(absl::Span<const OpDeviceAssignment> ops,
     } else if (resolved_da != op.device_assignment) {
       absl::Status same_set = VerifySameDeviceSet(resolved_da, op, i);
       if (!same_set.ok()) {
-        return ResolveGlobalDeviceAssignment(ops, pallas_da,
-                                             std::move(same_set));
+        return ResolveClosedSubgroupDeviceAssignment(ops, pallas_da,
+                                                     std::move(same_set));
       }
     }
   }
@@ -399,8 +664,7 @@ ResolveDeviceAssignment(absl::Span<const OpDeviceAssignment> ops,
   return resolved_da;
 }
 
-absl::StatusOr<std::vector<int64_t>>  // INT_VEC_OK
-ResolveDeviceAssignmentForTraversal(
+absl::StatusOr<DeviceAssignment> ResolveDeviceAssignmentForTraversal(
     absl::Span<const SharedDeviceBufferList> execution_order,
     absl::Span<const int64_t> pallas_device_assignment) {
   llvm::SmallVector<OpDeviceAssignment, 8> ops;
@@ -413,7 +677,7 @@ ResolveDeviceAssignmentForTraversal(
     if (!op) {
       continue;
     }
-    if (op->op_name() == OpName::kCustomKernel) {
+    if (op->contains_pallas_kernel() && !op->device_assignment().empty()) {
       pallas_ops.push_back(PallasDeviceAssignment{op->device_assignment()});
     } else {
       ops.push_back(OpDeviceAssignment{
@@ -423,7 +687,15 @@ ResolveDeviceAssignmentForTraversal(
       });
     }
   }
-  return ResolveDeviceAssignment(ops, pallas_ops);
+  TT_ASSIGN_OR_RETURN(std::vector<int64_t> local_da,  // INT_VEC_OK
+                      ResolveDeviceAssignment(ops, pallas_ops));
+  const bool contains_pallas_kernel = !pallas_ops.empty();
+  std::vector<int64_t> global_da =  // INT_VEC_OK
+      (!local_da.empty() && !contains_pallas_kernel)
+          ? ResolveGlobalDeviceAssignmentForTraversal(ops, local_da)
+          : std::vector<int64_t>{};  // INT_VEC_OK
+  return DeviceAssignment(std::move(local_da), std::move(global_da),
+                          contains_pallas_kernel);
 }
 
 absl::Status RewriteAndTileOperationForSubgroup(
