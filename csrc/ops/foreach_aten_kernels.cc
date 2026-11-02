@@ -26,7 +26,6 @@
 #include <utility>
 #include <vector>
 
-#include "ATen/OpMathType.h"
 #include "ATen/core/ATen_fwd.h"
 #include "ATen/ops/result_type.h"
 #include "absl/functional/any_invocable.h"
@@ -716,7 +715,7 @@ std::vector<DeviceBufferRef> ForeachAddList(
   if (!alpha_is_one && !alpha_is_minus_one) {
     for (auto i = 0; i < num_tensors; ++i) {
       const at::ScalarType scalar_type =
-          at::toOpMathType(ConvertTo<at::ScalarType>(out_dtypes[i]));
+          InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
       TT_ASSIGN_OR_THROW(at::Tensor alpha_tensor,
                          promoted_alpha.GetTensor(scalar_type));
       inputs.push_back(alpha_tensor);
@@ -1833,7 +1832,7 @@ std::vector<at::Tensor> AtenForeachAddScalar(at::TensorList self,
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
       const at::ScalarType scalar_type =
-          at::toOpMathType(ConvertTo<at::ScalarType>(out_dtypes[i]));
+          InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalar.GetTensor(scalar_type));
       other.push_back(scalar_tensor);
@@ -1856,7 +1855,7 @@ std::vector<at::Tensor> AtenForeachAddScalarList(
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
       const at::ScalarType scalar_type =
-          at::toOpMathType(ConvertTo<at::ScalarType>(out_dtypes[i]));
+          InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalars[i].GetTensor(scalar_type));
       other.push_back(scalar_tensor);
@@ -1908,9 +1907,9 @@ void AtenForeachAdd_Scalar(at::TensorList self, const at::Scalar& scalar) {
     std::vector<at::Tensor> other;
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
-      TT_ASSIGN_OR_THROW(
-          at::Tensor scalar_tensor,
-          promoted_scalar.GetTensor(at::toOpMathType(self[i].scalar_type())));
+      TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
+                         promoted_scalar.GetTensor(
+                             InferComputationDtype(self[i].scalar_type())));
       other.push_back(scalar_tensor);
     }
     TT_THROW_IF_ERROR(ForeachAssignToTensor(
@@ -1933,7 +1932,7 @@ void AtenForeachAdd_ScalarList(at::TensorList self,
     for (size_t i = 0; i < self.size(); ++i) {
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalars[i].GetTensor(
-                             at::toOpMathType(self[i].scalar_type())));
+                             InferComputationDtype(self[i].scalar_type())));
       other.push_back(scalar_tensor);
     }
     TT_THROW_IF_ERROR(ForeachAssignToTensor(
@@ -1976,7 +1975,8 @@ std::vector<at::Tensor> AtenForeachAddcdivScalar(at::TensorList self,
         std::vector<at::Tensor> value_list;
         value_list.reserve(self.size());
         for (size_t i = 0; i < self.size(); ++i) {
-          at::ScalarType scalar_type = ConvertTo<at::ScalarType>(out_dtypes[i]);
+          at::ScalarType scalar_type =
+              InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
           TT_ASSIGN_OR_THROW(at::Tensor value_tensor,
                              promoted_value.GetTensor(scalar_type));
           value_list.push_back(value_tensor);
@@ -2002,7 +2002,8 @@ std::vector<at::Tensor> AtenForeachAddcdivScalarList(
         std::vector<at::Tensor> value_list;
         value_list.reserve(self.size());
         for (size_t i = 0; i < self.size(); ++i) {
-          at::ScalarType scalar_type = ConvertTo<at::ScalarType>(out_dtypes[i]);
+          at::ScalarType scalar_type =
+              InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
           TT_ASSIGN_OR_THROW(at::Tensor value_tensor,
                              promoted_scalars[i].GetTensor(scalar_type));
           value_list.push_back(value_tensor);
@@ -2047,7 +2048,8 @@ void AtenForeachAddcdiv_Scalar(at::TensorList self, at::TensorList tensor1,
         value_list.reserve(self.size());
         for (size_t i = 0; i < self.size(); ++i) {
           TT_ASSIGN_OR_THROW(at::Tensor value_tensor,
-                             promoted_value.GetTensor(self[i].scalar_type()));
+                             promoted_value.GetTensor(
+                                 InferComputationDtype(self[i].scalar_type())));
           value_list.push_back(value_tensor);
         }
         TT_THROW_IF_ERROR(ForeachAssignToTensor(
@@ -2071,9 +2073,9 @@ void AtenForeachAddcdiv_ScalarList(at::TensorList self, at::TensorList tensor1,
         std::vector<at::Tensor> value_list;
         value_list.reserve(self.size());
         for (size_t i = 0; i < self.size(); ++i) {
-          TT_ASSIGN_OR_THROW(
-              at::Tensor value_tensor,
-              promoted_scalars[i].GetTensor(self[i].scalar_type()));
+          TT_ASSIGN_OR_THROW(at::Tensor value_tensor,
+                             promoted_scalars[i].GetTensor(
+                                 InferComputationDtype(self[i].scalar_type())));
           value_list.push_back(value_tensor);
         }
         TT_THROW_IF_ERROR(ForeachAssignToTensor(
@@ -2114,7 +2116,8 @@ std::vector<at::Tensor> AtenForeachAddcmulScalar(at::TensorList self,
         std::vector<at::Tensor> value_list;
         value_list.reserve(self.size());
         for (size_t i = 0; i < self.size(); ++i) {
-          at::ScalarType scalar_type = ConvertTo<at::ScalarType>(out_dtypes[i]);
+          at::ScalarType scalar_type =
+              InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
           TT_ASSIGN_OR_THROW(at::Tensor value_tensor,
                              promoted_value.GetTensor(scalar_type));
           value_list.push_back(value_tensor);
@@ -2139,7 +2142,8 @@ std::vector<at::Tensor> AtenForeachAddcmulScalarList(
         std::vector<at::Tensor> value_list;
         value_list.reserve(self.size());
         for (size_t i = 0; i < self.size(); ++i) {
-          at::ScalarType scalar_type = ConvertTo<at::ScalarType>(out_dtypes[i]);
+          at::ScalarType scalar_type =
+              InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
           TT_ASSIGN_OR_THROW(at::Tensor value_tensor,
                              promoted_scalars[i].GetTensor(scalar_type));
           value_list.push_back(value_tensor);
@@ -2182,7 +2186,8 @@ void AtenForeachAddcmul_Scalar(at::TensorList self, at::TensorList tensor1,
         value_list.reserve(self.size());
         for (size_t i = 0; i < self.size(); ++i) {
           TT_ASSIGN_OR_THROW(at::Tensor value_tensor,
-                             promoted_value.GetTensor(self[i].scalar_type()));
+                             promoted_value.GetTensor(
+                                 InferComputationDtype(self[i].scalar_type())));
           value_list.push_back(value_tensor);
         }
         TT_THROW_IF_ERROR(ForeachAssignToTensor(
@@ -2205,9 +2210,9 @@ void AtenForeachAddcmul_ScalarList(at::TensorList self, at::TensorList tensor1,
         std::vector<at::Tensor> value_list;
         value_list.reserve(self.size());
         for (size_t i = 0; i < self.size(); ++i) {
-          TT_ASSIGN_OR_THROW(
-              at::Tensor value_tensor,
-              promoted_scalars[i].GetTensor(self[i].scalar_type()));
+          TT_ASSIGN_OR_THROW(at::Tensor value_tensor,
+                             promoted_scalars[i].GetTensor(
+                                 InferComputationDtype(self[i].scalar_type())));
           value_list.push_back(value_tensor);
         }
         TT_THROW_IF_ERROR(ForeachAssignToTensor(
@@ -2251,7 +2256,8 @@ std::vector<at::Tensor> AtenForeachDivScalar(at::TensorList self,
     std::vector<at::Tensor> other;
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
-      at::ScalarType scalar_type = ConvertTo<at::ScalarType>(out_dtypes[i]);
+      at::ScalarType scalar_type =
+          InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalar.GetTensor(scalar_type));
       other.push_back(scalar_tensor);
@@ -2270,7 +2276,8 @@ std::vector<at::Tensor> AtenForeachDivScalarList(
     std::vector<at::Tensor> other;
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
-      at::ScalarType scalar_type = ConvertTo<at::ScalarType>(out_dtypes[i]);
+      at::ScalarType scalar_type =
+          InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalars[i].GetTensor(scalar_type));
       other.push_back(scalar_tensor);
@@ -2314,7 +2321,8 @@ void AtenForeachDiv_Scalar(at::TensorList self, const at::Scalar& scalar) {
     std::vector<at::Tensor> other;
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
-      at::ScalarType scalar_type = ConvertTo<at::ScalarType>(out_dtypes[i]);
+      at::ScalarType scalar_type =
+          InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalar.GetTensor(scalar_type));
       other.push_back(scalar_tensor);
@@ -2336,7 +2344,8 @@ void AtenForeachDiv_ScalarList(at::TensorList self,
     std::vector<at::Tensor> other;
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
-      at::ScalarType scalar_type = ConvertTo<at::ScalarType>(out_dtypes[i]);
+      at::ScalarType scalar_type =
+          InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalars[i].GetTensor(scalar_type));
       other.push_back(scalar_tensor);
@@ -2472,7 +2481,8 @@ std::vector<at::Tensor> AtenForeachMulScalar(at::TensorList self,
     std::vector<at::Tensor> other;
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
-      at::ScalarType scalar_type = ConvertTo<at::ScalarType>(out_dtypes[i]);
+      at::ScalarType scalar_type =
+          InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalar.GetTensor(scalar_type));
       other.push_back(scalar_tensor);
@@ -2490,7 +2500,8 @@ std::vector<at::Tensor> AtenForeachMulScalarList(
     std::vector<at::Tensor> other;
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
-      at::ScalarType scalar_type = ConvertTo<at::ScalarType>(out_dtypes[i]);
+      at::ScalarType scalar_type =
+          InferComputationDtype(ConvertTo<at::ScalarType>(out_dtypes[i]));
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalars[i].GetTensor(scalar_type));
       other.push_back(scalar_tensor);
@@ -2527,7 +2538,8 @@ void AtenForeachMul_Scalar(at::TensorList self, const at::Scalar& scalar) {
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
-                         promoted_scalar.GetTensor(self[i].scalar_type()));
+                         promoted_scalar.GetTensor(
+                             InferComputationDtype(self[i].scalar_type())));
       other.push_back(scalar_tensor);
     }
     TT_THROW_IF_ERROR(ForeachAssignToTensor(
@@ -2545,7 +2557,8 @@ void AtenForeachMul_ScalarList(at::TensorList self,
     other.reserve(self.size());
     for (size_t i = 0; i < self.size(); ++i) {
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
-                         promoted_scalars[i].GetTensor(self[i].scalar_type()));
+                         promoted_scalars[i].GetTensor(
+                             InferComputationDtype(self[i].scalar_type())));
       other.push_back(scalar_tensor);
     }
     TT_THROW_IF_ERROR(ForeachAssignToTensor(
@@ -2745,8 +2758,9 @@ absl::StatusOr<at::Tensor> AtenClampMax(const at::Tensor& self,
 
 absl::StatusOr<at::Tensor> AtenClampMax(const at::Tensor& self,
                                         PromotedScalar& other) {
-  TT_ASSIGN_OR_RETURN(at::Tensor other_tensor,
-                      other.GetTensor(at::toOpMathType(self.scalar_type())));
+  TT_ASSIGN_OR_RETURN(
+      at::Tensor other_tensor,
+      other.GetTensor(InferComputationDtype(self.scalar_type())));
   return AtenClampMax(self, other_tensor);
 }
 
@@ -2773,9 +2787,9 @@ void AtenForeachClampMax_Scalar(at::TensorList self, const at::Scalar& scalar) {
   TT_KERNEL(OpName::kForeachClampMax_Scalar, _, (self, promoted_scalar), {
     TT_THROW_IF_ERROR(ValidateForeachUnaryNotBool(self));
     for (const auto& tensor : self) {
-      TT_ASSIGN_OR_THROW(
-          at::Tensor scalar_tensor,
-          promoted_scalar.GetTensor(at::toOpMathType(tensor.scalar_type())));
+      TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
+                         promoted_scalar.GetTensor(
+                             InferComputationDtype(tensor.scalar_type())));
       AtenClampMaxTensorOut(tensor, scalar_tensor,
                             const_cast<at::Tensor&>(tensor));
     }
@@ -2830,7 +2844,7 @@ void AtenForeachClampMax_ScalarList(at::TensorList self,
     for (size_t i = 0; i < self.size(); ++i) {
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalars[i].GetTensor(
-                             at::toOpMathType(self[i].scalar_type())));
+                             InferComputationDtype(self[i].scalar_type())));
       AtenClampMaxTensorOut(self[i], scalar_tensor,
                             const_cast<at::Tensor&>(self[i]));
     }
@@ -2848,8 +2862,9 @@ absl::StatusOr<at::Tensor> AtenClampMin(const at::Tensor& self,
 
 absl::StatusOr<at::Tensor> AtenClampMin(const at::Tensor& self,
                                         PromotedScalar& other) {
-  TT_ASSIGN_OR_RETURN(at::Tensor other_tensor,
-                      other.GetTensor(at::toOpMathType(self.scalar_type())));
+  TT_ASSIGN_OR_RETURN(
+      at::Tensor other_tensor,
+      other.GetTensor(InferComputationDtype(self.scalar_type())));
   return AtenClampMin(self, other_tensor);
 }
 
@@ -2876,9 +2891,9 @@ void AtenForeachClampMin_Scalar(at::TensorList self, const at::Scalar& scalar) {
   TT_KERNEL(OpName::kForeachClampMin_Scalar, _, (self, promoted_scalar), {
     TT_THROW_IF_ERROR(ValidateForeachUnaryNotBool(self));
     for (const auto& tensor : self) {
-      TT_ASSIGN_OR_THROW(
-          at::Tensor scalar_tensor,
-          promoted_scalar.GetTensor(at::toOpMathType(tensor.scalar_type())));
+      TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
+                         promoted_scalar.GetTensor(
+                             InferComputationDtype(tensor.scalar_type())));
       AtenClampMinTensorOut(tensor, scalar_tensor,
                             const_cast<at::Tensor&>(tensor));
     }
@@ -2933,7 +2948,7 @@ void AtenForeachClampMin_ScalarList(at::TensorList self,
     for (size_t i = 0; i < self.size(); ++i) {
       TT_ASSIGN_OR_THROW(at::Tensor scalar_tensor,
                          promoted_scalars[i].GetTensor(
-                             at::toOpMathType(self[i].scalar_type())));
+                             InferComputationDtype(self[i].scalar_type())));
       AtenClampMinTensorOut(self[i], scalar_tensor,
                             const_cast<at::Tensor&>(self[i]));
     }
