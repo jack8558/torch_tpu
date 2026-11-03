@@ -8093,6 +8093,130 @@ class OpsUnitTest(TorchTpuVsCpuTestBase):
         ),
     )
 
+  def test_nonzero_static(self):
+    # empty tensor
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([]).to(device=device), size=0
+        )
+    )
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([]).to(device=device), size=2, fill_value=-1
+        )
+    )
+
+    # scalar tensor
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor(1).to(device=device), size=1
+        )
+    )
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor(0).to(device=device), size=0
+        )
+    )
+
+    # no non-zeros: size == 0, size > 0 with default fill_value and custom fill_value
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([0, 0, 0]).to(device=device), size=0
+        )
+    )
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([0, 0, 0]).to(device=device), size=3
+        )
+    )
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([0, 0, 0]).to(device=device), size=4, fill_value=99
+        )
+    )
+
+    # 1D tensor: size < num_nonzeros, size == num_nonzeros,
+    # num_nonzeros < size <= numel, and size > numel
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([1, 0, 2, 0, 3]).to(device=device), size=2
+        )
+    )
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([1, 0, 2, 0, 3]).to(device=device), size=3
+        )
+    )
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([1, 0, 2, 0, 3]).to(device=device),
+            size=5,
+            fill_value=-1,
+        )
+    )
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([1, 0, 2]).to(device=device),
+            size=6,
+            fill_value=-1,
+        )
+    )
+
+    # 2D tensor: multiple non-zeros, multiple dimensions
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([[0, 1, 2, 0, 3], [0, 0, -1, 0, 0]]).to(device=device),
+            size=4,
+        )
+    )
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([[0, 1, 2, 0, 3], [0, 0, -1, 0, 0]]).to(device=device),
+            size=2,
+        )
+    )
+
+    # non-zeros with out param (matching shape)
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([[1, 2, 3, 4, 0]]).to(device=device),
+            size=4,
+            out=torch.empty(4, 2, dtype=torch.int64).to(device=device),
+        )
+    )
+
+    # non-zeros with out param (needs resize)
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([[1, 2, 3, 4, 0]]).to(device=device),
+            size=4,
+            out=torch.empty(0, 0, dtype=torch.int64).to(device=device),
+        )
+    )
+
+    # non-zeros with out param and fill_value
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([[1, 0, 3, 0, 0]]).to(device=device),
+            size=5,
+            fill_value=42,
+            out=torch.empty(5, 2, dtype=torch.int64).to(device=device),
+        )
+    )
+
+    # boolean tensor
+    self.assert_close_tpu_vs_cpu(
+        lambda device: torch.nonzero_static(
+            torch.tensor([
+                [True, False, False, False],
+                [False, True, False, False],
+                [False, False, True, False],
+                [False, False, False, True],
+            ]).to(device=device),
+            size=4,
+        )
+    )
+
   @parameterized.parameters(torch.float32, torch.float16)
   def test_nonzero_subnormal(self, dtype):
     # TPU float comparators flush subnormals to zero, unlike CPU and CUDA.

@@ -5094,6 +5094,30 @@ module {
     ):
       op_fn(t)
 
+  @et.why_tpu_only(
+      "CUDA nonzero.out omits assert_no_overlap(out, self) that CPU and TPU"
+      " enforce."
+  )
+  def test_nonzero_out_input_memory_overlap(self):
+    t = torch.tensor([[1, 0], [0, 2]], device=et.device(), dtype=torch.int64)
+    with et.assert_raises_message(
+        RuntimeError,
+        tpu="""unsupported operation: some elements of the input tensor and the written-to tensor refer to a single memory location. Please clone() the tensor before performing the operation.""",
+    ):
+      torch.nonzero(t, out=t)
+
+  @et.why_tpu_only(
+      "CUDA nonzero_static.out omits assert_no_overlap(out, self) that CPU and"
+      " TPU enforce."
+  )
+  def test_nonzero_static_out_input_memory_overlap(self):
+    t = torch.tensor([[1, 0], [0, 2]], device=et.device(), dtype=torch.int64)
+    with et.assert_raises_message(
+        RuntimeError,
+        tpu="""unsupported operation: some elements of the input tensor and the written-to tensor refer to a single memory location. Please clone() the tensor before performing the operation.""",
+    ):
+      torch.nonzero_static(t, size=2, out=t)
+
 
 class PyBindErrorUtilsErrorsTest(et.TpuOnlyErrorTestBase):
 
