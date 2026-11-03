@@ -28,8 +28,11 @@
 #include "absl/status/status.h"
 #include "csrc/common/dimension_types.h"
 #include "csrc/common/error_utils.h"
+#include "csrc/common/macro_utils.h"
+#include "csrc/common/to_string.h"
 #include "csrc/eager/eager_mode.h"
 #include "csrc/ops/as_strided/as_strided_aten_kernels.h"
+#include "torch/headeronly/core/ScalarType.h"
 
 namespace torch_tpu {
 namespace {
@@ -110,7 +113,54 @@ absl::Status TransposeToRowMajorDest(at::Tensor& src, at::Tensor& dest) {
       RestrideTensor(dest, new_sizes, new_dest_strides, dest.storage_offset()));
   return absl::OkStatus();
 }
+
+bool IsUncastableShellType(at::ScalarType t) {
+  switch (t) {
+    case at::ScalarType::Bits1x8:
+    case at::ScalarType::Bits2x4:
+    case at::ScalarType::Bits4x2:
+    case at::ScalarType::Bits8:
+    case at::ScalarType::Bits16:
+    case at::ScalarType::UInt1:
+    case at::ScalarType::UInt2:
+    case at::ScalarType::UInt3:
+    case at::ScalarType::UInt4:
+    case at::ScalarType::UInt5:
+    case at::ScalarType::UInt6:
+    case at::ScalarType::UInt7:
+    case at::ScalarType::Int1:
+    case at::ScalarType::Int2:
+    case at::ScalarType::Int3:
+    case at::ScalarType::Int4:
+    case at::ScalarType::Int5:
+    case at::ScalarType::Int6:
+    case at::ScalarType::Int7:
+#if TT_HAS_FLOAT8_E5M3FNU
+    // TODO(b/579965801): Remove guard once all 2.16 pins include PR #201269.
+    case at::ScalarType::Float8_e5m3fnu:
+#endif
+      return true;
+    default:
+      return false;
+  }
+}
+
 }  // namespace
+
+absl::Status CheckShellDtypeCast(  // CHECK_NAME_OK=Matches PyTorch
+                                   // check_shell_dtype_cast name.
+    at::ScalarType src, at::ScalarType dst) {
+  if (src == dst ||
+      (!IsUncastableShellType(src) && !IsUncastableShellType(dst))) {
+    return absl::OkStatus();
+  }
+  const at::ScalarType shell = IsUncastableShellType(src) ? src : dst;
+  return TT_ERROR(error::kPythonNotImplementedError)
+         << "casting from " << ToString(src) << " to " << ToString(dst)
+         << " is not supported: " << ToString(shell)
+         << " is a shell dtype with no defined conversions. Use .view() to "
+            "reinterpret the bytes as a same-size integer dtype instead";
+}
 
 absl::Status BroadcastAndTranspose(at::Tensor& src, at::Tensor& dest) {
   TT_RETURN_IF_ERROR(BroadcastToDest(src, dest));
