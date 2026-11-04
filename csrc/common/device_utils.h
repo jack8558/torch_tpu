@@ -17,8 +17,14 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include "absl/algorithm/container.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_split.h"
+#include "csrc/common/error_utils.h"
 
 namespace torch_tpu {
 
@@ -39,13 +45,29 @@ namespace torch_tpu {
   return true;
 }
 
-// Returns `configured_devices` if it specifies a single device index, or
-// `default_device` otherwise.
-[[nodiscard]] inline std::string GetSingleDeviceOrDefault(
-    std::string_view configured_devices, std::string_view default_device) {
-  return IsSingleDeviceSpecified(configured_devices)
-             ? std::string(configured_devices)
-             : std::string(default_device);
+// Returns the device of the process with local rank `local_rank` (0 if not
+// distributed), given the devices it may use, `visible_devices`, e.g.
+// `TPU_VISIBLE_DEVICES`:
+// - The listed device, if there is one.
+// - The `local_rank`-th listed device, if there are several, like
+//   `CUDA_VISIBLE_DEVICES`. Fails if there are too few.
+// - `local_rank`, if `visible_devices` is empty or malformed, i.e. all devices
+//   are visible.
+[[nodiscard]] inline absl::StatusOr<std::string> SelectLocalDevice(
+    std::string_view visible_devices, int local_rank) {
+  if (IsSingleDeviceSpecified(visible_devices)) {
+    return std::string(visible_devices);
+  }
+  const std::vector<std::string_view> devices =
+      absl::StrSplit(visible_devices, ',');
+  if (!absl::c_all_of(devices, IsSingleDeviceSpecified)) {
+    return absl::StrCat(local_rank);
+  }
+  TT_RET_CHECK(local_rank >= 0 && local_rank < static_cast<int>(devices.size()),
+               error::kInvalidArgument)
+      << "local rank " << local_rank << " has no device in visible devices \""
+      << visible_devices << "\"";
+  return std::string(devices[local_rank]);
 }
 
 }  // namespace torch_tpu

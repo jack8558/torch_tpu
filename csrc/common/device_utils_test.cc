@@ -14,10 +14,17 @@
 
 #include "csrc/common/device_utils.h"
 
+#include "absl/status/status_matchers.h"
+#include "csrc/common/error_utils.h"
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
 namespace torch_tpu {
 namespace {
+
+using ::absl_testing::IsOkAndHolds;
+using ::absl_testing::StatusIs;
+using ::testing::HasSubstr;
 
 TEST(DeviceUtilsTest, IsSingleDeviceSpecifiedAcceptsValidSingleIndices) {
   EXPECT_TRUE(IsSingleDeviceSpecified("0"));
@@ -37,14 +44,32 @@ TEST(DeviceUtilsTest, IsSingleDeviceSpecifiedRejectsInvalidOrMultipleDevices) {
   EXPECT_FALSE(IsSingleDeviceSpecified("abc"));
 }
 
-TEST(DeviceUtilsTest, GetSingleDeviceOrDefaultReturnsConfiguredOrDefault) {
-  EXPECT_EQ(GetSingleDeviceOrDefault("3", "0"), "3");
-  EXPECT_EQ(GetSingleDeviceOrDefault("0", "2"), "0");
-  EXPECT_EQ(GetSingleDeviceOrDefault("", "0"), "0");
-  EXPECT_EQ(GetSingleDeviceOrDefault("0,1", "0"), "0");
-  EXPECT_EQ(GetSingleDeviceOrDefault("0,1,2,3", "2"), "2");
-  EXPECT_EQ(GetSingleDeviceOrDefault("-1", "0"), "0");
-  EXPECT_EQ(GetSingleDeviceOrDefault("invalid", "0"), "0");
+TEST(DeviceUtilsTest, SelectLocalDeviceReturnsTheOnlyListedDevice) {
+  EXPECT_THAT(SelectLocalDevice("3", 0), IsOkAndHolds("3"));
+  EXPECT_THAT(SelectLocalDevice("0", 2), IsOkAndHolds("0"));
+}
+
+TEST(DeviceUtilsTest, SelectLocalDevicePicksListedDeviceAtLocalRank) {
+  EXPECT_THAT(SelectLocalDevice("0,1", 0), IsOkAndHolds("0"));
+  EXPECT_THAT(SelectLocalDevice("0,1,2,3", 2), IsOkAndHolds("2"));
+  EXPECT_THAT(SelectLocalDevice("4,5,6,7", 0), IsOkAndHolds("4"));
+  EXPECT_THAT(SelectLocalDevice("4,5,6,7", 2), IsOkAndHolds("6"));
+}
+
+TEST(DeviceUtilsTest, SelectLocalDeviceReturnsLocalRankIfAllDevicesAreVisible) {
+  EXPECT_THAT(SelectLocalDevice("", 0), IsOkAndHolds("0"));
+  EXPECT_THAT(SelectLocalDevice("", 2), IsOkAndHolds("2"));
+  EXPECT_THAT(SelectLocalDevice("-1", 0), IsOkAndHolds("0"));
+  EXPECT_THAT(SelectLocalDevice("invalid", 1), IsOkAndHolds("1"));
+  EXPECT_THAT(SelectLocalDevice("4,a", 0), IsOkAndHolds("0"));
+  EXPECT_THAT(SelectLocalDevice("4,,5", 0), IsOkAndHolds("0"));
+}
+
+TEST(DeviceUtilsTest, SelectLocalDeviceFailsIfTooFewDevicesAreListed) {
+  EXPECT_THAT(SelectLocalDevice("4,5", 3),
+              StatusIs(error::kInvalidArgument,
+                       HasSubstr("local rank 3 has no device in visible "
+                                 "devices \"4,5\"")));
 }
 
 }  // namespace
